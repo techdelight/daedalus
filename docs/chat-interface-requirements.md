@@ -1,6 +1,7 @@
 # Chat interface — requirements
 
-**Status:** DRAFT for review. Nothing in this document is implemented.
+**Status:** APPROVED by the operator, 2026-11-27 — including R5. Nothing in
+this document is implemented yet; the companion plan orders that work.
 **Date:** 2026-11-15
 **Revised:** 2026-11-27 — per-project organization added (R5): one Telegram
 forum topic per project; filtering and per-project history come from the

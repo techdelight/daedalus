@@ -1,15 +1,16 @@
 # Chat interface — project plan
 
-**Status:** PLANNED. Starts once
-[`chat-interface-requirements.md`](chat-interface-requirements.md) is
-approved; phase numbering here is independent of the forge roadmap's.
+**Status:** Ready to start, not started —
+[`chat-interface-requirements.md`](chat-interface-requirements.md)
+approved 2026-11-27; of §11's decisions, D4 (the Phase 1 blocker) and D5
+are closed, D1–D3 close before the phases that need them. Phase
+numbering here is independent of the forge roadmap's.
 **Date:** 2026-11-15
 **Revised:** 2026-11-27 — requirements R5 (topic-per-project): D4 rows gain
 an owning project, D5 added (topic lifecycle), Phases 2–4 pick up routing,
-command scoping, and the group-member callback drill. R5 itself is
-**pending approval**: the requirements doc is still DRAFT, and this plan's
-"starts once approved" precondition covers the revision too — nothing
-R5-shaped is buildable before that signature.
+command scoping, and the group-member callback drill. R5 was approved
+with the rest of the requirements on 2026-11-27 (reviewed as PR #8 on
+the forge).
 **Scope:** deliver the Telegram chat interface the requirements describe —
 notifier, queries, approvals — with a Slack adapter as a final phase that is
 scheduled only if still wanted by then.
@@ -371,13 +372,15 @@ load concentrates at the start.
   registry. The fallback trades away exactly R5.2 and R5.3's quality, which
   is why it is a fallback.
 
-## 11. Decisions to close (before the phase that needs them)
+## 11. Decisions — closed, and those still to close before their phase
 
 - **D4** (before Phase 1): add a global events read to `TaskAPI`. The
   interface's comment names `TaskEvents` "the only event-facing operation"
   — that reads as a boundary drawn on purpose, and this project asks to
   cross it, so the crossing is decided here rather than slipped in as
-  Phase 1 plumbing. Recommend yes, shaped as the narrowest thing the
+  Phase 1 plumbing. **Decided yes** — closed 2026-11-27 with the
+  operator's go-ahead to schedule Phase 1, which cannot be pulled into
+  `SPRINTS.md` without it — shaped as the narrowest thing the
   notifier needs: read-only, global, seq-ordered, since-seq + limit, no
   append/amend/delete counterpart — the immutability the comment protects
   is untouched — and **each row carries a resolved owning task id and
@@ -440,7 +443,8 @@ load concentrates at the start.
   made visible: with no cursor file — fresh install or lost state
   directory, indistinguishable per D5 — the tailer starts from the
   **latest** seq, never zero. The third absent-cursor case, cursor alone
-  with the registry surviving, is distinguishable and handled below. Zero on a mature board would replay the
+  with the registry surviving, is distinguishable and handled below.
+  Zero on a mature board would replay the
   whole history, and under R5 do worse than replay it: the registry heals
   forward, so every project that ever emitted an event would get a topic
   on first start, dead ones included, right behind the cold-start
@@ -468,8 +472,10 @@ load concentrates at the start.
 - **D3** (before Phase 2): process model. Recommend its own `daedalus chat`
   subcommand/process — shared fate with nothing, per requirement N2 — over
   hosting it inside the web server.
-- **D5** (before Phase 2): topic lifecycle, serving requirement R5. One
-  forum supergroup, its chat id in `config.json`; the bot is a group admin
+- **D5** (before Phase 2): topic lifecycle, serving requirement R5.
+  **Decided yes** — closed 2026-11-27, settled across PR #8's review
+  rounds. One forum supergroup, its chat id in `config.json`; the bot is
+  a group admin
   with `can_manage_topics` — an admin right, and Telegram exempts admin
   bots from privacy mode, so the bot receives all group text. R4.4's
   silence rule for group text exists because of this line; there is no
