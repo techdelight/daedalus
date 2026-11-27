@@ -240,6 +240,14 @@ Deliverables:
 
 Deliberately out of scope, with a precondition rather than a preference: **programme-aware admission** — fair-share or priority across programmes — waits on **#70, a durable scheduler**. Capacity today lives in an in-memory `waiting` map that a restart erases, and fairness policy built over something that forgets is worse than none, because it looks like a guarantee. The numbers this milestone adds are reporting, and every surface that shows them says so.
 
+### Milestone 23: The Chat Interface (Telegram) (In Progress)
+
+A third interface next to the web Ledger and the TUI: the operator's phone, organized as one Telegram forum topic per project. Notifications within seconds of a human-decision moment, read-only queries, and two-tap approvals — requirements and plan approved 2026-11-27 after seventeen review rounds across two PRs on the forge (daedalus-test #7 and #8).
+
+Governing documents: `docs/chat-interface-requirements.md` (R1 notifications, R2 queries, R3 actions, R4 identity/authority, R5 per-project organization) and `docs/chat-interface-plan.md` (Phases 1–4 Telegram, Phase 5 optional Slack; decisions D1–D5). The plan defines what "done" means per phase; sprints here carry the scheduled items.
+
+The daemon-side surface is exactly one new operation: the D4 global events read on `TaskAPI` — human-only, seq-ordered, each row carrying its resolved owning task and project — fanning out mechanically across seven layers. Everything else is the new `internal/chat` process: cursor-tailing notifier, command router, allowlist-before-routing, truthful read-back completion, zero new dependencies through Phase 4.
+
 ## Phasing
 
 ```

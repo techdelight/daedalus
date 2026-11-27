@@ -28,6 +28,11 @@ package control
 //	POST   /tasks/{id}/refine     body: RefineRequest     → 200 Task (#91)
 //	GET    /tasks/{id}/events                             → 200 []Event  (read-only;
 //	                                                          no write verb exists)
+//	GET    /events?since={seq}&limit={n}                  → 200 []GlobalEvent (D4:
+//	                                                          read-only, seq-ordered,
+//	                                                          human socket only — the
+//	                                                          agent listener answers 422
+//	                                                          forbidden)
 //	POST   /tasks/{id}/review                             → 200 ReviewResult
 //	POST   /tasks/{id}/approve    body: {note}            → 200 Task (approved)
 //	POST   /tasks/{id}/reject     body: {note}            → 200 Task (rejected)
@@ -92,6 +97,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 )
 
@@ -129,9 +135,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /tasks/{id}/replan", s.handleReplan)
 	mux.HandleFunc("POST /tasks/{id}/refine", s.handleRefine)
 	// GET only, deliberately: the event log has no mutation route because it has
-	// no mutation operation (§6). Any other verb on this path falls through to the
-	// mux's 405.
+	// no mutation operation (§6). Any other verb on these paths falls through to
+	// the mux's 405.
 	mux.HandleFunc("GET /tasks/{id}/events", s.handleEvents)
+	mux.HandleFunc("GET /events", s.handleGlobalEvents)
 	mux.HandleFunc("POST /tasks/{id}/review", s.handleReview)
 	mux.HandleFunc("POST /tasks/{id}/approve", s.handleApprove)
 	mux.HandleFunc("POST /tasks/{id}/reject", s.handleRejectApproval)
@@ -325,6 +332,39 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	if events == nil {
 		events = []Event{}
+	}
+	writeJSON(w, http.StatusOK, events)
+}
+
+func (s *Server) handleGlobalEvents(w http.ResponseWriter, r *http.Request) {
+	// Absent params mean "from the beginning, no limit"; a present-but-garbled
+	// one is a 400, not a silent zero — a tailer that mistyped its cursor must
+	// hear so, or it would re-deliver the whole log as if the cursor were new.
+	var since int64
+	var limit int
+	if raw := r.URL.Query().Get("since"); raw != "" {
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid since %q: %w", raw, err))
+			return
+		}
+		since = v
+	}
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid limit %q: %w", raw, err))
+			return
+		}
+		limit = v
+	}
+	events, err := s.api.GlobalEvents(since, limit)
+	if err != nil {
+		writeError(w, StatusFor(err), err)
+		return
+	}
+	if events == nil {
+		events = []GlobalEvent{}
 	}
 	writeJSON(w, http.StatusOK, events)
 }

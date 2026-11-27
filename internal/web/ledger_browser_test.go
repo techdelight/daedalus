@@ -189,6 +189,8 @@ func (p *scriptedPlane) ListTasks() ([]control.Task, error) {
 
 func (p *scriptedPlane) TaskEvents(string) ([]control.Event, error) { return nil, nil }
 
+func (p *scriptedPlane) GlobalEvents(int64, int) ([]control.GlobalEvent, error) { return nil, nil }
+
 func (p *scriptedPlane) TaskDependencies(string) (control.DependencyView, error) {
 	return control.DependencyView{}, nil
 }

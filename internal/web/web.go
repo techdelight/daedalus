@@ -305,6 +305,7 @@ func (ws *WebServer) RegisterRoutes(mux *http.ServeMux) {
 	// Reads about one entity.
 	mux.HandleFunc("GET /api/control/tasks/{id}", ws.handleTaskStatus)
 	mux.HandleFunc("GET /api/control/tasks/{id}/events", ws.handleTaskEvents)
+	mux.HandleFunc("GET /api/control/events", ws.handleGlobalEvents)
 	mux.HandleFunc("GET /api/control/tasks/{id}/dependencies", ws.handleTaskDependencies)
 	mux.HandleFunc("GET /api/control/jobs/{id}/steering", ws.handleJobSteering)
 

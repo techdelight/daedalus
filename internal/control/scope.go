@@ -66,6 +66,25 @@ func (c *callerScope) PendingApprovals() ([]Task, error)        { return c.svc.P
 // could not already list.
 func (c *callerScope) PlaneStatus() (PlaneStatus, error) { return c.svc.PlaneStatus() }
 
+// GlobalEvents is HUMAN-ONLY, and refused rather than proposed — the
+// interface's first human-only READ (plan D4; the precedent, ResolveProposal
+// below, is a write). Every read above is either scoped to an id the caller
+// already named or a deliberately thin aggregate; a global, seq-ordered log
+// is the opposite — every project name, objective, rejection reason, actor
+// and note across the whole board's history — and it would otherwise arrive
+// as a side effect of a notifier feature (R4.2). The chat process never
+// needs agent access: it dials the human socket.
+func (c *callerScope) GlobalEvents(sinceSeq int64, limit int) ([]GlobalEvent, error) {
+	if c.caller.IsAgent() {
+		return nil, &RejectionError{
+			Reason: ReasonForbidden,
+			Message: fmt.Sprintf(
+				"the global events read is reserved to human callers; an %s caller was refused", c.caller),
+		}
+	}
+	return c.svc.GlobalEvents(sinceSeq, limit)
+}
+
 // TaskDependencies is a read: the graph is plane-owned, and an agent that can see
 // what a Task waits on can plan around it without being able to change it.
 func (c *callerScope) TaskDependencies(taskID string) (DependencyView, error) {

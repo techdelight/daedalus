@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/techdelight/daedalus/core"
@@ -548,6 +549,40 @@ func (ws *WebServer) handleTaskEvents(w http.ResponseWriter, r *http.Request) {
 
 func (ws *WebServer) handleTaskDependencies(w http.ResponseWriter, r *http.Request) {
 	ws.act(w, func(api control.TaskAPI) (any, error) { return api.TaskDependencies(r.PathValue("id")) })
+}
+
+// handleGlobalEvents serves the D4 global events read. The Ledger talks to the
+// daemon over the HUMAN socket, so the human-only check in the caller scope is
+// satisfied by construction; a bad query param is this handler's only refusal.
+func (ws *WebServer) handleGlobalEvents(w http.ResponseWriter, r *http.Request) {
+	var since int64
+	var limit int
+	if raw := r.URL.Query().Get("since"); raw != "" {
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			http.Error(w, "invalid since: "+raw, http.StatusBadRequest)
+			return
+		}
+		since = v
+	}
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil {
+			http.Error(w, "invalid limit: "+raw, http.StatusBadRequest)
+			return
+		}
+		limit = v
+	}
+	ws.act(w, func(api control.TaskAPI) (any, error) {
+		events, err := api.GlobalEvents(since, limit)
+		if err != nil {
+			return nil, err
+		}
+		if events == nil {
+			events = []control.GlobalEvent{}
+		}
+		return events, nil
+	})
 }
 
 func (ws *WebServer) handleJobSteering(w http.ResponseWriter, r *http.Request) {

@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **The chat interface's Phase 1: the global events read and the dry-run
+  notifier** (Sprint 72, Milestone 23; docs/chat-interface-plan.md §4).
+  - **`TaskAPI.GlobalEvents(since, limit)`** — the D4 read, the milestone's
+    only daemon-surface change: read-only, seq-ordered, each row carrying its
+    resolved owning task AND project, projected store-side by inverting the
+    join `ListEventsForTask` already writes (the project is one hop further).
+    Served as `GET /events` on the daemon and `GET /api/control/events` in the
+    Ledger; the client method completes the seven-layer fan-out. It is the
+    interface's first **human-only read**: the agent listener refuses it with
+    `ReasonForbidden` (nothing proposed), because a global seq-ordered log
+    carries every project name, objective and rejection reason on the board.
+  - **The no-skip pin.** The since-seq cursor cannot skip solely because the
+    store serializes writes through one connection; that line now carries the
+    dependency in a comment and `TestStoreSerializesWritesForTheEventCursor`.
+  - **`docs/chat-events-inventory.md`** — the (kind, to-state) notify/ignore
+    classification, read from the emitters. Reading them mattered: awaiting
+    approval is kind `approval`/`waiver`, not `transition`; `input_required`
+    and `expired` have no emitters at all (recorded as missing moments); the
+    events schema comment had drifted on both its kind list and its entity
+    list (`programme` was an undocumented seventh type) — both fixed.
+  - **`daedalus chat --dry-run`** — the notifier without a messenger:
+    `internal/chat.Tailer` follows the log through a persisted cursor
+    (at-least-once; the cursor never moves ahead of what was printed), starts
+    a missing cursor at the LATEST seq per D4, refuses a corrupt one, and
+    prints one classified line per event. Poll cadence 2s, reason recorded at
+    `DefaultPoll`.
+  - **`scripts/drill-chat-tailer.sh`** — the Phase 1 exit drill, 10 counted
+    assertions, Docker-free: cold start replays nothing, kill mid-stream,
+    restart, every event observed exactly once, cursor equals the last seq.
 - **A project can mount extra host directories, under `/mnt/<name>` and nowhere
   else.** A `mounts` list in the project's `projects.json` entry
   (`{"name": "datasets", "host": "/srv/datasets", "readOnly": true}`) puts that

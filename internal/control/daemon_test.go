@@ -18,12 +18,20 @@ import (
 // it. The server is shut down on cleanup.
 func serveUDS(t *testing.T, svc *Service) *Client {
 	t.Helper()
+	return serveUDSHandler(t, NewServer(svc).Handler())
+}
+
+// serveUDSHandler is serveUDS for a prepared handler — what a test needs when
+// the caller class matters (NewServerForCaller), since the class is a property
+// of the listener, not the client.
+func serveUDSHandler(t *testing.T, handler http.Handler) *Client {
+	t.Helper()
 	sock := filepath.Join(t.TempDir(), "control.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	srv := &http.Server{Handler: NewServer(svc).Handler()}
+	srv := &http.Server{Handler: handler}
 	go srv.Serve(l)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

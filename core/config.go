@@ -56,6 +56,7 @@ type Config struct {
 	InitArgs       []string // positional args for "init" subcommand
 	VersionArgs    []string // positional args for "version" subcommand
 	TaskArgs       []string // positional args for "task" subcommand (control plane)
+	ChatArgs       []string // positional args for "chat" subcommand (the phone interface)
 	TargetOverride bool     // true when --target was explicitly passed
 	WebAddr        string   // host:port for web UI server
 	WSL2Detected   bool     // true when WSL2 was auto-detected and host defaulted to 0.0.0.0

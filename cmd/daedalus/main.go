@@ -192,6 +192,9 @@ func run(args []string) error {
 	case "task":
 		logging.Info("subcommand: task")
 		return manageTasks(cfg)
+	case "chat":
+		logging.Info("subcommand: chat")
+		return manageChat(cfg)
 	}
 
 	// --- Normal project flow ---

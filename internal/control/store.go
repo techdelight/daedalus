@@ -124,6 +124,15 @@ func Open(path string, opts ...Option) (*Store, error) {
 	}
 	// SQLite is single-writer; one connection avoids "database is locked" under
 	// the CLI's serial access pattern and keeps transactions simple.
+	//
+	// The chat notifier's no-skip guarantee RESTS on this line (plan D4): a
+	// since-seq cursor over an autoincrement column can silently skip under
+	// concurrent writers, because seq is allocated at insert but visible at
+	// commit — a reader polling between two out-of-order commits advances past
+	// the unseen row. One connection serializes every write, so that
+	// interleaving cannot happen. Widening this pool breaks the cursor's
+	// invariant even though no test of the tailer itself can show it;
+	// TestStoreSerializesWritesForTheEventCursor pins it.
 	db.SetMaxOpenConns(1)
 	s := &Store{db: db, clock: func() time.Time { return time.Now().UTC() }}
 	for _, o := range opts {
@@ -247,9 +256,9 @@ CREATE INDEX IF NOT EXISTS idx_artifacts_job ON artifacts(job_id);
 -- managed event log, not cryptographically tamper-proof).
 CREATE TABLE IF NOT EXISTS events (
     seq         INTEGER PRIMARY KEY AUTOINCREMENT,
-    entity_type TEXT NOT NULL,   -- 'task' | 'job' | 'artifact' | 'project' | 'queue' | 'proposal'
+    entity_type TEXT NOT NULL,   -- 'task' | 'job' | 'artifact' | 'project' | 'queue' | 'proposal' | 'programme'
     entity_id   TEXT NOT NULL,
-    kind        TEXT NOT NULL DEFAULT '',  -- created|transition|budget|rejection|verification|governance
+    kind        TEXT NOT NULL DEFAULT '',  -- one of the Event* kind consts (store.go); listing them here is how the list went stale once already
     reason      TEXT NOT NULL DEFAULT '',  -- RejectionReason, when this event is a rejection
     from_state  TEXT NOT NULL DEFAULT '',
     to_state    TEXT NOT NULL DEFAULT '',
@@ -1773,6 +1782,74 @@ func (s *Store) ListEventsForTask(taskID string) ([]Event, error) {
 		    OR (entity_type = 'artifact' AND entity_id IN (
 		          SELECT id FROM artifacts WHERE job_id IN (SELECT id FROM jobs WHERE task_id = ?)))
 		 ORDER BY seq ASC`, taskID, taskID, taskID)
+}
+
+// GlobalEvent is one row of the global events read (plan D4): the Event plus
+// its resolved owning task and project. Both ride the response type, not the
+// events row — events stay immutable, and the projection is computed at read
+// time where the join SQL already lives (ListEventsForTask writes the same
+// join in the other direction).
+//
+// TaskID is empty for task-less events; Project is empty only for
+// queue-scoped events, which own neither (a project-scoped event names its
+// project as the entity id). The notifier routes on Project (R5.1) and
+// renders on TaskID (R1.3), which is why the store resolves both instead of
+// handing the client rows it cannot use without an O(tasks) sweep.
+type GlobalEvent struct {
+	Event
+	TaskID  string `json:"taskId,omitempty"`
+	Project string `json:"project,omitempty"`
+}
+
+// ListEventsSince returns the global event log strictly after sinceSeq,
+// ordered by seq ascending, at most limit rows (limit <= 0 means no limit).
+// Since seq is the table's AUTOINCREMENT rowid, the scan is a bounded rowid
+// range — deliberately cheap, because the notifier polls it.
+func (s *Store) ListEventsSince(sinceSeq int64, limit int) ([]GlobalEvent, error) {
+	if limit <= 0 {
+		limit = -1 // SQLite: a negative LIMIT means unlimited
+	}
+	rows, err := s.db.Query(`
+		SELECT e.seq, e.entity_type, e.entity_id, e.kind, e.reason, e.from_state, e.to_state, e.actor, e.note, e.at,
+		       COALESCE(
+		         CASE WHEN e.entity_type = 'task' THEN e.entity_id END,
+		         j.task_id, aj.task_id, NULLIF(p.task_id, ''), '') AS task_id,
+		       COALESCE(t.project,
+		         CASE WHEN e.entity_type = 'project' THEN e.entity_id END, '') AS project
+		  FROM events e
+		  LEFT JOIN jobs j      ON e.entity_type = 'job'      AND j.id = e.entity_id
+		  LEFT JOIN artifacts a ON e.entity_type = 'artifact' AND a.id = e.entity_id
+		  LEFT JOIN jobs aj     ON aj.id = a.job_id
+		  LEFT JOIN proposals p ON e.entity_type = 'proposal' AND p.id = e.entity_id
+		  LEFT JOIN tasks t     ON t.id = COALESCE(
+		         CASE WHEN e.entity_type = 'task' THEN e.entity_id END,
+		         j.task_id, aj.task_id, NULLIF(p.task_id, ''))
+		 WHERE e.seq > ?
+		 ORDER BY e.seq ASC
+		 LIMIT ?`, sinceSeq, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []GlobalEvent
+	for rows.Next() {
+		var g GlobalEvent
+		var from, to, reason string
+		if err := rows.Scan(&g.Seq, &g.EntityType, &g.EntityID, &g.Kind, &reason, &from, &to,
+			&g.Actor, &g.Note, &g.At, &g.TaskID, &g.Project); err != nil {
+			return nil, err
+		}
+		g.From, g.To = State(from), State(to)
+		g.Reason = RejectionReason(reason)
+		if g.Kind == "" { // same pre-kind-column derivation queryEvents applies
+			g.Kind = EventTransition
+			if from == "" {
+				g.Kind = EventCreated
+			}
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
 }
 
 // queryEvents runs an event query and scans the rows, deriving a kind for rows

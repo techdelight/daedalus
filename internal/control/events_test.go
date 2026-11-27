@@ -155,8 +155,13 @@ func TestEvents_AppendOnly_HistoryIsNeverRewritten(t *testing.T) {
 	}
 }
 
-// TestEvents_NoMutationPathInAPI is the structural guard the sprint asks for:
-// the TaskAPI surface exposes exactly one event operation, and it reads.
+// TestEvents_NoMutationPathInAPI is the structural guard the sprint asked
+// for, updated for the one deliberate crossing since: the TaskAPI surface
+// exposes exactly TWO event operations — per-task TaskEvents, and the global
+// GlobalEvents added by recorded decision (chat-interface plan D4) — and both
+// read. A third event method, or either growing a writer's shape, is what
+// this test exists to catch: "immutable through the API" is the invariant,
+// and the count moving from one to two was a decision, not drift.
 func TestEvents_NoMutationPathInAPI(t *testing.T) {
 	iface := reflect.TypeOf((*TaskAPI)(nil)).Elem()
 	var eventMethods []string
@@ -165,8 +170,9 @@ func TestEvents_NoMutationPathInAPI(t *testing.T) {
 			eventMethods = append(eventMethods, name)
 		}
 	}
-	if len(eventMethods) != 1 || eventMethods[0] != "TaskEvents" {
-		t.Errorf("TaskAPI event methods = %v, want exactly [TaskEvents] (read-only)", eventMethods)
+	if len(eventMethods) != 2 || eventMethods[0] != "GlobalEvents" || eventMethods[1] != "TaskEvents" {
+		t.Errorf("TaskAPI event methods = %v, want exactly [GlobalEvents TaskEvents] "+
+			"(both read-only; a third is a decision, not an addition — see plan D4)", eventMethods)
 	}
 	// TaskEvents must be a pure reader: (id string) → ([]Event, error).
 	m, _ := iface.MethodByName("TaskEvents")
@@ -175,6 +181,15 @@ func TestEvents_NoMutationPathInAPI(t *testing.T) {
 	}
 	if m.Type.NumOut() != 2 || m.Type.Out(0) != reflect.TypeOf([]Event{}) {
 		t.Errorf("TaskEvents returns %v, want ([]Event, error)", m.Type)
+	}
+	// GlobalEvents must be a pure reader too: (since int64, limit int) →
+	// ([]GlobalEvent, error) — a cursor and a bound in, rows out, nothing else.
+	g, _ := iface.MethodByName("GlobalEvents")
+	if g.Type.NumIn() != 2 || g.Type.In(0).Kind() != reflect.Int64 || g.Type.In(1).Kind() != reflect.Int {
+		t.Errorf("GlobalEvents takes %v, want (sinceSeq int64, limit int)", g.Type)
+	}
+	if g.Type.NumOut() != 2 || g.Type.Out(0) != reflect.TypeOf([]GlobalEvent{}) {
+		t.Errorf("GlobalEvents returns %v, want ([]GlobalEvent, error)", g.Type)
 	}
 }
 

@@ -297,10 +297,20 @@ type TaskAPI interface {
 	SyncTarget(project string) (Target, error)
 	ListProposals(state ProposalState) ([]Proposal, error)
 	ResolveProposal(id string, confirm bool, note string) (Proposal, error)
-	// TaskEvents is READ-ONLY and is the only event-facing operation on this
-	// interface — there is deliberately no append/amend/delete counterpart, which
-	// is what "immutable through the API" means in practice (§6).
+	// TaskEvents is READ-ONLY. For a long time it was deliberately the only
+	// event-facing operation on this interface; GlobalEvents crossed that
+	// boundary on a recorded decision (chat-interface plan D4), not by
+	// accident. Neither has an append/amend/delete counterpart, which is what
+	// "immutable through the API" means in practice (§6).
 	TaskEvents(id string) ([]Event, error)
+	// GlobalEvents is the since-seq read over the WHOLE board's event log
+	// (plan D4): read-only, seq-ordered, each row carrying its resolved owning
+	// task and project. It exists for the chat notifier's cursor tail, and it
+	// is HUMAN-ONLY at the caller scope — a global, seq-ordered log carries
+	// every project name, objective, rejection reason and note across the
+	// board's history, which is categorically more than the per-id reads an
+	// agent is free to make. limit <= 0 means no limit.
+	GlobalEvents(sinceSeq int64, limit int) ([]GlobalEvent, error)
 }
 
 // Service is the host-side control plane: the single owner of the store plus the
@@ -2037,6 +2047,15 @@ func (s *Service) TaskEvents(id string) ([]Event, error) {
 		return nil, err
 	}
 	return s.store.ListEventsForTask(id)
+}
+
+// GlobalEvents returns the whole board's event log strictly after sinceSeq,
+// seq-ascending, each row carrying its resolved owning task and project
+// (plan D4). The in-process Service is the human path, so no caller check
+// here; the refusal for agents lives in callerScope, next to the only other
+// human-only operation.
+func (s *Service) GlobalEvents(sinceSeq int64, limit int) ([]GlobalEvent, error) {
+	return s.store.ListEventsSince(sinceSeq, limit)
 }
 
 // candidateJob returns the latest Job of a task that is in the candidate state.

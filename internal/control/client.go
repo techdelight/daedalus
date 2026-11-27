@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -156,6 +157,31 @@ func (c *Client) TaskEvents(id string) ([]Event, error) {
 		return nil, decodeError(resp)
 	}
 	var events []Event
+	if err := json.NewDecoder(resp.Body).Decode(&events); err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+// GlobalEvents is the D4 since-seq read over the whole board's event log. It
+// only succeeds against the human socket — the agent listener's scope refuses
+// it — which a client cannot influence: the caller class is fixed by the
+// socket this client was dialled against.
+func (c *Client) GlobalEvents(sinceSeq int64, limit int) ([]GlobalEvent, error) {
+	q := url.Values{}
+	q.Set("since", strconv.FormatInt(sinceSeq, 10))
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	resp, err := c.httpClient.Get(c.baseURL + "/events?" + q.Encode())
+	if err != nil {
+		return nil, fmt.Errorf("control client: GET /events: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, decodeError(resp)
+	}
+	var events []GlobalEvent
 	if err := json.NewDecoder(resp.Body).Decode(&events); err != nil {
 		return nil, err
 	}

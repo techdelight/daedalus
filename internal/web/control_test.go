@@ -485,6 +485,7 @@ var webRoutes = map[string]struct{ method, path string }{
 	"DeleteProgramme":    {http.MethodDelete, "/api/control/programmes/PR-1"},
 	"TaskStatus":         {http.MethodGet, "/api/control/tasks/T-1"},
 	"TaskEvents":         {http.MethodGet, "/api/control/tasks/T-1/events"},
+	"GlobalEvents":       {http.MethodGet, "/api/control/events"},
 	"TaskDependencies":   {http.MethodGet, "/api/control/tasks/T-1/dependencies"},
 	"JobSteering":        {http.MethodGet, "/api/control/jobs/J-1/steering"},
 	"CreateTask":         {http.MethodPost, "/api/control/tasks"},
