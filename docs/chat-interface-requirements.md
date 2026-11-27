@@ -2,9 +2,13 @@
 
 **Status:** DRAFT for review. Nothing in this document is implemented.
 **Date:** 2026-11-15
+**Revised:** 2026-11-27 — per-project organization added (R5): one Telegram
+forum topic per project; filtering and per-project history come from the
+messenger's own structure, not bot commands.
 **Scope:** a third interface next to the web Ledger and the TUI: a messaging
 app on your phone — Telegram first, Slack as a possible second adapter — for
-notifications, status questions, and approvals away from the keyboard.
+notifications, status questions, and approvals away from the keyboard,
+organized per project (R5).
 **Design basis:** `internal/control/service.go` (`TaskAPI`),
 `internal/control/operations.go` (`Admits`, `RemediesFrom`),
 `docs/control-plane.md`, `docs/system-map.md`, `VISION.md`.
@@ -55,7 +59,9 @@ Two things are new, and they are the actual work:
    client. `TaskAPI` deliberately carries a single event operation, the
    per-task `TaskEvents`; its comment names it "the only event-facing
    operation on this interface". The notifier therefore needs one new
-   read-only operation — a global events read with a since-seq cursor — and
+   read-only operation — a global events read with a since-seq cursor, each
+   row carrying its resolved owning task and **project** (the project is what
+   R5 routes on) — and
    adding it crosses that boundary on purpose, so it is a decision closed up
    front (plan decision D4, before Phase 1), not an implementation detail.
    With it, the notifier is a cursor-tailing loop, not an event bus. Without
@@ -141,13 +147,20 @@ Two things are new, and they are the actual work:
   URL that gets logged.
 - **R4.4** Message text is data. Nothing a chat user types is ever forwarded
   into a shell, an agent session, or a steering payload. The router matches
-  known commands; everything else gets help text.
+  known commands. What a non-command earns depends on where it is: help
+  text in a private chat and for an unrecognized `/command` anywhere;
+  ordinary group text is **ignored silently**. The group rule is forced by
+  R5, not a preference: topic creation makes the bot a group admin (plan
+  D5), Telegram delivers admin bots every group message regardless of
+  privacy mode, and a topic-per-project layout invites the operator's own
+  notes in topics — text that must not each earn a help reply.
 - **R4.5** Single-authority stays single-authority. `VISION.md` names
   multi-user auth a non-goal; the allowlist is "which devices are mine", not
   roles or permissions.
 - **R4.6** Chat messages are **built from a permitted set of fields** —
-  task id, objective, state, and the dependency answers (`BlockedOn`,
-  `Unsatisfiable`, `QueuedForCapacity`) — never by passing a payload
+  task id, project, objective, state, and the dependency answers
+  (`BlockedOn`, `Unsatisfiable`, `QueuedForCapacity`) — never by passing a
+  payload
   through a filter that strips known-bad fields. The renderer asks for
   what it needs by name, so a field nobody asks for cannot leak, including
   human-only fields that don't exist yet; a denylist would have to be
@@ -161,6 +174,48 @@ Two things are new, and they are the actual work:
   is an untrusted egress even though the caller is trusted: every message
   crosses the messenger's servers and lands in phone history and backups.
   Same hygiene R4.3 applies to the bot credential.
+
+### R5 — Per-project organization
+
+The board carries many projects; one flat conversation interleaves them all,
+gives no per-project reading surface, and makes "quiet that project down"
+impossible short of muting everything. The remedy is the messenger's own
+structure, not bot machinery.
+
+- **R5.1** The chat is one Telegram **forum supergroup** with **one topic
+  per project**. Task- and project-scoped notifications are sent into the
+  owning project's topic. Queue-scoped events (no owning project), the
+  reconnect digest (R1.2), and cross-project command output land in the
+  forum's General topic.
+- **R5.2** Per-project filtering is Telegram's **native per-topic mute**;
+  the bot ships no follow/mute commands. Muting a project's topic silences
+  that project's pushes on the phone while queries stay complete: a
+  General-topic `/approvals` always lists every pending decision, muted
+  projects included — mute shapes what interrupts you, never what a query
+  returns, so a muted project's task cannot sit awaiting approval
+  invisibly. The plan carries this as invariant 8.
+- **R5.3** Per-project history is the topic's own scroll-back: catching up
+  on one project means opening its topic. That is a reading convenience,
+  not a record — chat history lives on the messenger's servers and cannot
+  be queried back; the event log and the Ledger remain the system of
+  record.
+- **R5.4** A command sent inside a project's topic is scoped to that
+  project; the same command in the General topic (or a private chat with
+  the bot) is global. `/status <project>` works anywhere as the explicit
+  form.
+- **R5.5** Topic bookkeeping is the bot's job: the first event from a
+  project with no topic creates one, and the project → topic-id mapping
+  persists beside the notifier cursor. A topic deleted by hand is recreated
+  on that project's next message — its prior history is gone, which is
+  Telegram's rule and one more reason R5.3 is not a record. Lifecycle
+  details are plan decision D5.
+- **R5.6** The group is a **visibility** boundary; the allowlist stays the
+  **authority** boundary. Everything the bot sends is readable by every
+  group member, so the group must contain only the operator's own accounts
+  — R4.5's "which devices are mine", now including "which group is mine".
+  Inline keyboards are likewise visible to every member, which makes the
+  R4.1 check on callbacks load-bearing in a way a private chat never
+  exercised: a tap from a sender not on the allowlist does nothing.
 
 ## 4. Non-functional requirements
 
@@ -188,6 +243,7 @@ Two things are new, and they are the actual work:
 | Credentials | 1 | 2 (app-level + bot token) |
 | Transport without ingress | long polling, plain HTTPS | Socket Mode WebSocket |
 | Approval UX | inline keyboard buttons | Block Kit (richer) |
+| Per-project organization (R5) | forum topics, native per-topic mute | one channel per project |
 | Implementation cost | `net/http` + JSON, no new dependency | SDK or substantial WebSocket protocol code |
 | Fit for a single-operator tool | personal account, phone-native | organization-shaped |
 
@@ -211,6 +267,10 @@ the Slack phase, not designed speculatively before a second consumer exists.
   If ever wanted, it is a separate decision with its own requirements, after
   the privileged-action flow has history.
 - **No multi-user roles.** See R4.5.
+- **No per-user project scoping.** R5 organizes one operator's view; it is
+  not access control. Different people seeing different projects would be an
+  authority change that reopens R4 and D4, and R4.5 already names multi-user
+  a non-goal.
 - **No inbound webhooks.** See N1.
 - **Not a second Ledger.** Anything beyond notify / read / yes-no links to
   the Ledger rather than growing chat-side screens.
