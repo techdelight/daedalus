@@ -27,6 +27,9 @@ import (
 // authority beyond reading the log (requirements R4.2: human socket, nothing
 // else).
 //
+// Limit follows the TaskAPI contract: negative means unlimited, zero means
+// zero rows, positive caps the page. The tailer only ever passes positives.
+//
 // Rows MUST arrive seq-ascending (the store's ListEventsSince guarantees it;
 // an implementation of this interface is bound by it too): latestSeq reads
 // rows[0] as "the first seq after since", and drain tracks the cursor off the

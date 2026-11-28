@@ -24,6 +24,9 @@ type scriptedSource struct {
 func (s *scriptedSource) GlobalEvents(since int64, limit int) ([]control.GlobalEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if limit == 0 {
+		return nil, nil // the contract: explicit zero means zero rows
+	}
 	var out []control.GlobalEvent
 	for _, g := range s.events {
 		if g.Seq > since {

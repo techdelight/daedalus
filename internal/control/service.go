@@ -309,7 +309,9 @@ type TaskAPI interface {
 	// is HUMAN-ONLY at the caller scope — a global, seq-ordered log carries
 	// every project name, objective, rejection reason and note across the
 	// board's history, which is categorically more than the per-id reads an
-	// agent is free to make. limit <= 0 means no limit.
+	// agent is free to make. A negative limit means no limit; zero means
+	// zero rows (the store honours the distinction, so every call path
+	// agrees).
 	GlobalEvents(sinceSeq int64, limit int) ([]GlobalEvent, error)
 }
 

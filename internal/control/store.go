@@ -1808,12 +1808,15 @@ type GlobalEvent struct {
 }
 
 // ListEventsSince returns the global event log strictly after sinceSeq,
-// ordered by seq ascending, at most limit rows (limit <= 0 means no limit).
-// Since seq is the table's AUTOINCREMENT rowid, the scan is a bounded rowid
-// range — deliberately cheap, because the notifier polls it.
+// ordered by seq ascending, at most limit rows. A NEGATIVE limit means no
+// limit; ZERO means zero rows — an explicit ask for nothing is honoured
+// rather than promoted to everything, and it is honoured HERE so that every
+// caller path (in-process, daemon, Ledger) means the same thing by the same
+// value. Since seq is the table's AUTOINCREMENT rowid, the scan is a bounded
+// rowid range — deliberately cheap, because the notifier polls it.
 func (s *Store) ListEventsSince(sinceSeq int64, limit int) ([]GlobalEvent, error) {
-	if limit <= 0 {
-		limit = -1 // SQLite: a negative LIMIT means unlimited
+	if limit < 0 {
+		limit = -1 // SQLite: any negative LIMIT means unlimited
 	}
 	rows, err := s.db.Query(`
 		SELECT e.seq, e.entity_type, e.entity_id, e.kind, e.reason, e.from_state, e.to_state, e.actor, e.note, e.at,

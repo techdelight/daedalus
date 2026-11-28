@@ -455,6 +455,23 @@ func TestControlClient_NoDialerNeverDials(t *testing.T) {
 	}
 }
 
+// TestGlobalEvents_PlaneDownIsNotAnEmptyBoard: with no control plane, the
+// events read answers 503 for EVERY parameter value — a handler-level limit=0
+// short-circuit once answered 200 with an empty array, which a poller cannot
+// tell from "no events" (the failed-call-reads-as-failed rule, applied to a
+// read).
+func TestGlobalEvents_PlaneDownIsNotAnEmptyBoard(t *testing.T) {
+	mux := http.NewServeMux()
+	(&WebServer{}).RegisterRoutes(mux)
+	for _, q := range []string{"", "?limit=0", "?limit=5", "?since=3&limit=0"} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/control/events"+q, nil))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("GET /api/control/events%s with no plane = %d, want 503", q, rec.Code)
+		}
+	}
+}
+
 // --- the whole operation set ----------------------------------------------------
 
 // webRoutes maps every control.TaskAPI operation to the route the Web UI serves

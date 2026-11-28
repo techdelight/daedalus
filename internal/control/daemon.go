@@ -340,8 +340,13 @@ func (s *Server) handleGlobalEvents(w http.ResponseWriter, r *http.Request) {
 	// Absent params mean "from the beginning, no limit"; a present-but-garbled
 	// one is a 400, not a silent zero — a tailer that mistyped its cursor must
 	// hear so, or it would re-deliver the whole log as if the cursor were new.
+	// An explicit limit=0 passes through and the STORE answers zero rows: the
+	// semantics live below this handler on purpose, so the caller-scope and
+	// liveness gates stay on the one path every parameter value takes (a
+	// handler-level short-circuit here once answered an agent 200 on a
+	// human-only read).
 	var since int64
-	var limit int
+	limit := -1
 	if raw := r.URL.Query().Get("since"); raw != "" {
 		v, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || v < 0 {
@@ -357,13 +362,6 @@ func (s *Server) handleGlobalEvents(w http.ResponseWriter, r *http.Request) {
 		// garbled parameter answers 400 rather than a silent default.
 		if err != nil || v < 0 {
 			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid limit %q: want a non-negative integer", raw))
-			return
-		}
-		// An EXPLICIT zero asks for zero rows and gets zero rows. Only an
-		// ABSENT limit means unlimited — otherwise a caller computing
-		// pageSize-alreadyShown and landing on 0 would receive the whole log.
-		if v == 0 {
-			writeJSON(w, http.StatusOK, []GlobalEvent{})
 			return
 		}
 		limit = v

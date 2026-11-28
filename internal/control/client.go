@@ -170,7 +170,11 @@ func (c *Client) TaskEvents(id string) ([]Event, error) {
 func (c *Client) GlobalEvents(sinceSeq int64, limit int) ([]GlobalEvent, error) {
 	q := url.Values{}
 	q.Set("since", strconv.FormatInt(sinceSeq, 10))
-	if limit > 0 {
+	// Mirror the Go contract on the wire: negative (unlimited) is spelled by
+	// OMITTING the parameter — the daemon 400s a literal negative as garbled —
+	// and an explicit zero travels as limit=0, which the store answers with
+	// zero rows. Same inputs, same answer, whichever TaskAPI you hold.
+	if limit >= 0 {
 		q.Set("limit", strconv.Itoa(limit))
 	}
 	resp, err := c.httpClient.Get(c.baseURL + "/events?" + q.Encode())

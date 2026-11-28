@@ -58,7 +58,7 @@ func TestGlobalEvents_ResolvesOwningTaskAndProjectPerEntityType(t *testing.T) {
 		t.Fatalf("CreateProposal: %v", err)
 	}
 
-	rows, err := s.ListEventsSince(0, 0)
+	rows, err := s.ListEventsSince(0, -1)
 	if err != nil {
 		t.Fatalf("ListEventsSince: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestGlobalEvents_SinceAndLimitBoundTheScan(t *testing.T) {
 	if _, err := s.TransitionTask("T-1", StateCancelled, false, "n"); err != nil {
 		t.Fatalf("transition: %v", err)
 	}
-	all, err := s.ListEventsSince(0, 0)
+	all, err := s.ListEventsSince(0, -1)
 	if err != nil {
 		t.Fatalf("ListEventsSince(0,0): %v", err)
 	}
@@ -123,7 +123,7 @@ func TestGlobalEvents_SinceAndLimitBoundTheScan(t *testing.T) {
 	}
 
 	// since is strict: a cursor AT a row never re-reads it.
-	after, err := s.ListEventsSince(all[0].Seq, 0)
+	after, err := s.ListEventsSince(all[0].Seq, -1)
 	if err != nil {
 		t.Fatalf("ListEventsSince(first,0): %v", err)
 	}
@@ -142,7 +142,7 @@ func TestGlobalEvents_SinceAndLimitBoundTheScan(t *testing.T) {
 	}
 
 	// A caught-up cursor reads empty — the poll loop's steady state.
-	tail, err := s.ListEventsSince(all[len(all)-1].Seq, 0)
+	tail, err := s.ListEventsSince(all[len(all)-1].Seq, -1)
 	if err != nil {
 		t.Fatalf("ListEventsSince(last,0): %v", err)
 	}
@@ -163,6 +163,9 @@ func TestGlobalEvents_AgentSocketIsRefused(t *testing.T) {
 	}
 	svc := &Service{store: s}
 
+	// limit 0 ON PURPOSE: a handler-level zero short-circuit once answered an
+	// agent 200 before the authority check ran — the refusal must not depend
+	// on any parameter value.
 	_, err := svc.WithCaller(Agent()).GlobalEvents(0, 0)
 	var rej *RejectionError
 	if !asRejection(err, &rej) {
@@ -184,8 +187,13 @@ func TestGlobalEvents_AgentSocketIsRefused(t *testing.T) {
 		t.Errorf("the refusal recorded %d proposal(s); a forbidden operation must record none", len(proposals))
 	}
 
-	// And the same scope passes a human straight through.
-	events, err := svc.WithCaller(Human()).GlobalEvents(0, 0)
+	// And the same scope passes a human straight through — and an explicit
+	// zero limit is zero rows WITHOUT an error, below the authority check.
+	zero, err := svc.WithCaller(Human()).GlobalEvents(0, 0)
+	if err != nil || len(zero) != 0 {
+		t.Errorf("human GlobalEvents(0, 0) = %d rows, %v; want zero rows, no error", len(zero), err)
+	}
+	events, err := svc.WithCaller(Human()).GlobalEvents(0, -1)
 	if err != nil {
 		t.Fatalf("human GlobalEvents: %v", err)
 	}
@@ -208,7 +216,7 @@ func TestGlobalEvents_WireRoundTripAndAgentSocketRefusal(t *testing.T) {
 	}
 
 	human := serveUDS(t, svc)
-	rows, err := human.GlobalEvents(0, 0)
+	rows, err := human.GlobalEvents(0, -1)
 	if err != nil {
 		t.Fatalf("human GlobalEvents over the wire: %v", err)
 	}
@@ -231,7 +239,7 @@ func TestGlobalEvents_WireRoundTripAndAgentSocketRefusal(t *testing.T) {
 		t.Fatalf("no event for %s in %d wire rows", task.ID, len(rows))
 	}
 	// The cursor contract holds over the wire too: caught up means empty.
-	tail, err := human.GlobalEvents(rows[len(rows)-1].Seq, 0)
+	tail, err := human.GlobalEvents(rows[len(rows)-1].Seq, -1)
 	if err != nil {
 		t.Fatalf("caught-up read: %v", err)
 	}
@@ -240,6 +248,8 @@ func TestGlobalEvents_WireRoundTripAndAgentSocketRefusal(t *testing.T) {
 	}
 
 	agent := serveUDSHandler(t, NewServerForCaller(svc, Agent()).Handler())
+	// The client spells this limit=0 on the wire — the exact request that once
+	// short-circuited to 200 ahead of the caller scope. It must be refused.
 	_, err = agent.GlobalEvents(0, 0)
 	var rej *RejectionError
 	if !asRejection(err, &rej) || rej.Reason != ReasonForbidden {

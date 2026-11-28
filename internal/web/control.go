@@ -556,7 +556,7 @@ func (ws *WebServer) handleTaskDependencies(w http.ResponseWriter, r *http.Reque
 // satisfied by construction; a bad query param is this handler's only refusal.
 func (ws *WebServer) handleGlobalEvents(w http.ResponseWriter, r *http.Request) {
 	var since int64
-	var limit int
+	limit := -1 // absent means unlimited; an explicit 0 passes through and the store answers zero rows
 	if raw := r.URL.Query().Get("since"); raw != "" {
 		v, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || v < 0 {
@@ -569,12 +569,6 @@ func (ws *WebServer) handleGlobalEvents(w http.ResponseWriter, r *http.Request) 
 		v, err := strconv.Atoi(raw)
 		if err != nil || v < 0 {
 			http.Error(w, "invalid limit: "+raw, http.StatusBadRequest)
-			return
-		}
-		// Explicit zero means zero rows; only an absent limit means unlimited
-		// (same rule as the daemon's handler, for the same arithmetic caller).
-		if v == 0 {
-			writeControlJSON(w, http.StatusOK, []control.GlobalEvent{})
 			return
 		}
 		limit = v
