@@ -247,11 +247,18 @@ func (t *Topics) SendGeneral(ctx context.Context, text string) error
 recreate-once on `ErrThreadNotFound`, and every notice live BELOW it, so
 the notifier cannot forget one.
 
-`Topics` carries three seams, all interfaces or funcs so its tests run on
+`Topics` carries four seams, all interfaces or funcs so its tests run on
 scripted fakes and temp files: the two-method `Sender`, the registry/cursor
-paths, and `LatestSeq func(ctx) (int64, error)` — in live mode a closure
-over the control client reusing the tailer's exported galloping search, so
-there is exactly one implementation of "what does a fresh cursor say".
+paths, `LatestSeq func(ctx) (int64, error)` — in live mode a closure over
+the control client reusing the tailer's exported galloping search, so there
+is exactly one implementation of "what does a fresh cursor say" — and
+`persistRegistry func([]byte) error` (nil means the real atomic write),
+which exists for exactly one reason: it is the only reliable way to test
+the birth ORDERING (test 5e). Every filesystem trick fails — an unwritable
+parent breaks the cursor write too, and a directory at the registry path is
+UNREADABLE, so the rename-aside rule clears it before the write it was
+meant to obstruct. A decision justified by which misclassification a
+partial failure produces needs a test that can produce the partial failure.
 
 **Concurrency contract: single-goroutine, like the tailer's loop it serves.**
 `Topics` holds an in-memory map and rewrites a file on create; it is NOT
@@ -264,23 +271,31 @@ goroutine would otherwise arrive.
 `Start` reads both files and classifies, exactly the four states the plan
 documents:
 
+An UNREADABLE registry is renamed aside first (`registry.json.corrupt` —
+evidence, never deleted) and then classifies as ABSENT; what that absence
+MEANS depends on the cursor, which is why the rename cannot skip the table:
+
 | registry | cursor | meaning | action |
 |---|---|---|---|
 | present | present | normal | nothing |
-| absent/unreadable | present | **registry loss** (detectable: the cursor proves a prior run) | enter loss-mode: every topic created from now opens with the orphaned-history notice; an unreadable file is renamed aside (`registry.json.corrupt`) as evidence, not deleted |
+| absent (or renamed-aside unreadable) | present | **registry loss** (detectable: the cursor proves a prior run) | enter loss-mode: `bornInLoss: true` in the reborn registry; every topic created against it opens with the orphaned-history notice |
 | present | absent | **cursor loss** (detectable: the registry proves a prior run) | send the cursor-lost announcement to General, once; `Start` then births the cursor at the latest seq |
-| absent | absent | fresh install or wiped state — indistinguishable (D5) | send the cold-start announcement to General, once; `Start` then births BOTH files — the empty registry and a cursor at the latest seq — which is what makes it once |
+| absent (or renamed-aside unreadable) | absent | fresh install or wiped state — indistinguishable (D5); a damaged file with NO cursor beside it proves nothing, because row 2's justification is the cursor, and there is no prior delivery to have been orphaned | send the cold-start announcement to General, once; `Start` then births BOTH files — cursor first, then the empty registry (`bornInLoss: false`) — which is what makes it once |
 
 Decisions worth naming:
 
 - **The registry is born EMPTY at `Start`, not lazily at first send** — the
   premise of the detection rule (D5: both files share a birth moment; lazy
   creation misreads a quiet-board restart as a loss).
-- **A corrupt registry is a LOSS, not a refusal** — the asymmetry with the
+- **A corrupt registry is never a refusal** — the asymmetry with the
   cursor is deliberate and documented: a corrupt CURSOR refuses because
   guessing skips events (Phase 1); a corrupt registry heals forward by
   design (duplicate topics, never lost messages), so refusing would turn a
-  recoverable state into an outage. The corrupt file is kept, renamed.
+  recoverable state into an outage. The corrupt file is kept, renamed —
+  and whether the resulting ABSENCE means loss (hedged notices) or fresh
+  (cold-start announcement) is the cursor's call, per the table: corrupt
+  WITH a cursor is a loss; corrupt WITHOUT one carries no evidence of
+  prior delivery and classifies as fresh-with-debris.
 - **Loss-mode is persisted in the registry file itself** — `"bornInLoss":
   true` beside the topics map — not held as process state. Sticky-for-the-
   process is not enough: row 2's own registry birth flips the pair to
@@ -417,15 +432,17 @@ Scripted `Sender` (records calls, programmable failures), real temp files:
    present), Start, RESTART (new Topics over the same files), and a
    project's first topic still opens with the hedged notice — the
    bornInLoss flag in the file, not process memory, is what carries it.
-5e. Birth order inside row 4: make the REGISTRY write fail while the
-   cursor write succeeds by pre-creating `registry.json` as a DIRECTORY
-   (the temp-and-rename onto it fails EISDIR; the cursor beside it
-   writes fine) — chmod-ing the shared parent breaks both writes, lands
-   on absent/absent, and fails the test for a reason that reads like a
-   wrong assertion. A fresh Start then fails AFTER writing the cursor,
-   and the next Start classifies registry loss (hedged), never cursor
-   loss (false) — the test that keeps a partial birth from telling the
-   operator events were skipped on an install that never delivered any.
+5e. Birth order inside row 4: inject a failing `persistRegistry` seam (the
+   filesystem offers no reliable lever — see §3.1 on the seam) so a fresh
+   Start fails AFTER writing the cursor; the next Start then classifies
+   registry loss (hedged), never cursor loss (false) — the test that
+   keeps a partial birth from telling the operator events were skipped on
+   an install that never delivered any.
+5f. The fifth state: an UNREADABLE registry with NO cursor renames the
+   damaged file aside and classifies as FRESH (cold-start announcement,
+   bornInLoss false) — not as loss, whose justification is the cursor
+   that is not there. The renamed-aside file exists afterwards in both
+   unreadable rows.
 6. Corrupt registry: renamed aside, loss-mode entered, no refusal.
 7. Config: all three keys read; any missing → one error naming all three.
 8. Notices match §3.3 verbatim (a table test over the strings — the words
