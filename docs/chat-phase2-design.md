@@ -126,8 +126,14 @@ envelope (`ok`, `result`, `error_code`, `description`,
   `context.WithTimeout` only if `ctx.Deadline()` is absent, per call, so
   `GetUpdates`'s floor is the hold plus margin and the other two get a
   short one. A FLOOR, not a policy: a caller's own deadline always wins,
-  because `WithTimeout` keeps the earlier of the two. Every call ends —
-  pinned by test 9.
+  because the floor is applied ONLY when `ctx.Deadline()` is absent —
+  unconditional application would shorten a longer caller deadline. Every
+  call ends — pinned by test 9. The non-polling default is a `Client`
+  field (`CallTimeout`; zero means the shipped default), so test 9 can set
+  it to milliseconds while the shipped value is sized for a phone-facing
+  network rather than for the suite — 15s shipped; the long-poll floor
+  needs no field because it derives from the `timeout` argument plus the
+  margin.
 - **The token never reaches a log.** Telegram puts the credential in the
   URL PATH (`/bot<token>/<method>`), so any error that stringifies a URL
   leaks it. Every error this package returns carries the METHOD NAME only;
