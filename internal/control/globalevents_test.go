@@ -111,7 +111,7 @@ func TestGlobalEvents_SinceAndLimitBoundTheScan(t *testing.T) {
 	}
 	all, err := s.ListEventsSince(0, -1)
 	if err != nil {
-		t.Fatalf("ListEventsSince(0,0): %v", err)
+		t.Fatalf("ListEventsSince(0,-1): %v", err)
 	}
 	if len(all) < 2 {
 		t.Fatalf("fixture produced %d events, need at least 2", len(all))
@@ -125,7 +125,7 @@ func TestGlobalEvents_SinceAndLimitBoundTheScan(t *testing.T) {
 	// since is strict: a cursor AT a row never re-reads it.
 	after, err := s.ListEventsSince(all[0].Seq, -1)
 	if err != nil {
-		t.Fatalf("ListEventsSince(first,0): %v", err)
+		t.Fatalf("ListEventsSince(first,-1): %v", err)
 	}
 	if len(after) != len(all)-1 || after[0].Seq != all[1].Seq {
 		t.Errorf("since=first row returned %d rows starting at seq %d, want %d starting at %d",
@@ -144,7 +144,7 @@ func TestGlobalEvents_SinceAndLimitBoundTheScan(t *testing.T) {
 	// A caught-up cursor reads empty — the poll loop's steady state.
 	tail, err := s.ListEventsSince(all[len(all)-1].Seq, -1)
 	if err != nil {
-		t.Fatalf("ListEventsSince(last,0): %v", err)
+		t.Fatalf("ListEventsSince(last,-1): %v", err)
 	}
 	if len(tail) != 0 {
 		t.Errorf("caught-up cursor read %d rows, want 0", len(tail))

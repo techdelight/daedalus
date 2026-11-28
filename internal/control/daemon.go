@@ -32,7 +32,14 @@ package control
 //	                                                          read-only, seq-ordered,
 //	                                                          human socket only — the
 //	                                                          agent listener answers 422
-//	                                                          forbidden)
+//	                                                          forbidden. Both params
+//	                                                          must be non-negative or
+//	                                                          it is a 400; absent limit
+//	                                                          means unlimited — the wire
+//	                                                          spells "no limit" by
+//	                                                          omission, NOT by -1 —
+//	                                                          and limit=0 means zero
+//	                                                          rows)
 //	POST   /tasks/{id}/review                             → 200 ReviewResult
 //	POST   /tasks/{id}/approve    body: {note}            → 200 Task (approved)
 //	POST   /tasks/{id}/reject     body: {note}            → 200 Task (rejected)
