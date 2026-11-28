@@ -571,6 +571,12 @@ func (ws *WebServer) handleGlobalEvents(w http.ResponseWriter, r *http.Request) 
 			http.Error(w, "invalid limit: "+raw, http.StatusBadRequest)
 			return
 		}
+		// Explicit zero means zero rows; only an absent limit means unlimited
+		// (same rule as the daemon's handler, for the same arithmetic caller).
+		if v == 0 {
+			writeControlJSON(w, http.StatusOK, []control.GlobalEvent{})
+			return
+		}
 		limit = v
 	}
 	ws.act(w, func(api control.TaskAPI) (any, error) {

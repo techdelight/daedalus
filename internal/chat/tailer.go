@@ -26,6 +26,12 @@ import (
 // Narrowing to one method here is the package's statement that it holds no
 // authority beyond reading the log (requirements R4.2: human socket, nothing
 // else).
+//
+// Rows MUST arrive seq-ascending (the store's ListEventsSince guarantees it;
+// an implementation of this interface is bound by it too): latestSeq reads
+// rows[0] as "the first seq after since", and drain tracks the cursor off the
+// last element rather than computing a maximum — out-of-order rows would move
+// the cursor backwards with no error anywhere.
 type EventSource interface {
 	GlobalEvents(sinceSeq int64, limit int) ([]control.GlobalEvent, error)
 }
@@ -213,12 +219,14 @@ func (t *Tailer) latestSeq(ctx context.Context) (int64, error) {
 			return 0, err
 		}
 		if next == 0 {
-			break // max is in (known, known+gap]
+			break // max is in [known, known+gap] — known itself is a real seq
 		}
 		known, gap = next, gap*2
 	}
-	// Binary search (known, known+gap]: lo is always a real seq, and no row
-	// exists past hi.
+	// Binary search [known, known+gap]: the interval is CLOSED on the left —
+	// max can be known itself (a one-row log gallops once, probes empty, and
+	// the answer is the row it started on) — which is why lo begins at a real
+	// seq. No row exists past hi.
 	lo, hi := known, known+gap
 	for lo < hi {
 		mid := (lo + hi) / 2 // lo <= mid < hi

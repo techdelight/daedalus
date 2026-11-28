@@ -359,6 +359,13 @@ func (s *Server) handleGlobalEvents(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid limit %q: want a non-negative integer", raw))
 			return
 		}
+		// An EXPLICIT zero asks for zero rows and gets zero rows. Only an
+		// ABSENT limit means unlimited — otherwise a caller computing
+		// pageSize-alreadyShown and landing on 0 would receive the whole log.
+		if v == 0 {
+			writeJSON(w, http.StatusOK, []GlobalEvent{})
+			return
+		}
 		limit = v
 	}
 	events, err := s.api.GlobalEvents(since, limit)

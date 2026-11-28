@@ -249,6 +249,14 @@ func TestGlobalEvents_WireRoundTripAndAgentSocketRefusal(t *testing.T) {
 	// A garbled cursor is a 400, not a silent zero — a tailer that mistyped its
 	// cursor must hear so rather than re-receive the whole log as if new.
 	handler := NewServer(svc).Handler()
+	// An EXPLICIT limit=0 asks for zero rows and gets zero rows (200, empty
+	// array) — only an absent limit means unlimited. A caller computing
+	// pageSize-alreadyShown and landing on 0 must not receive the whole log.
+	rec0 := httptest.NewRecorder()
+	handler.ServeHTTP(rec0, httptest.NewRequest(http.MethodGet, "/events?limit=0", nil))
+	if rec0.Code != http.StatusOK || strings.TrimSpace(rec0.Body.String()) != "[]" {
+		t.Errorf("GET /events?limit=0 = %d %q, want 200 with an empty array", rec0.Code, rec0.Body.String())
+	}
 	for _, q := range []string{"since=notanumber", "limit=-5", "since=-1"} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/events?"+q, nil))
