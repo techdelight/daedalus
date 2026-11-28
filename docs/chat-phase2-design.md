@@ -291,8 +291,14 @@ Decisions worth naming:
   further out. A topic created against a loss-born registry gets the
   hedged notice however many restarts have passed; the flag describes the
   FILE, which is the right lifetime, and it never clears itself — its only
-  effect is a hedged sentence on a topic's first message, and clearing it
-  is an operator act (delete the field) if the noise ever outweighs it.
+  effect is a hedged sentence on a topic's first message. Clearing it is
+  an operator act: **stop `daedalus chat`, delete the field, restart** —
+  the order matters, because `Topics` rewrites the whole file from memory
+  on every create, so an edit made while the process runs is silently
+  reverted by the next topic (the edit "works", the noise stops, and the
+  flag reappears a week later looking unclearable). Re-reading the flag
+  before each persist would be the wrong fix — a file read per create to
+  avoid one line of instruction.
 - **`Start` runs before anything may write the cursor — a requirement of
   the PAIR, not a convention.** The classification reads registry × cursor
   as one snapshot; a tailer that cold-started first would turn a fresh
@@ -411,11 +417,15 @@ Scripted `Sender` (records calls, programmable failures), real temp files:
    present), Start, RESTART (new Topics over the same files), and a
    project's first topic still opens with the hedged notice — the
    bornInLoss flag in the file, not process memory, is what carries it.
-5e. Birth order inside row 4: with the registry path made unwritable, a
-   fresh Start fails AFTER writing the cursor — and the next Start
-   classifies registry loss (hedged), never cursor loss (false). The
-   test that keeps a partial birth from telling the operator events were
-   skipped on an install that never delivered any.
+5e. Birth order inside row 4: make the REGISTRY write fail while the
+   cursor write succeeds by pre-creating `registry.json` as a DIRECTORY
+   (the temp-and-rename onto it fails EISDIR; the cursor beside it
+   writes fine) — chmod-ing the shared parent breaks both writes, lands
+   on absent/absent, and fails the test for a reason that reads like a
+   wrong assertion. A fresh Start then fails AFTER writing the cursor,
+   and the next Start classifies registry loss (hedged), never cursor
+   loss (false) — the test that keeps a partial birth from telling the
+   operator events were skipped on an install that never delivered any.
 6. Corrupt registry: renamed aside, loss-mode entered, no refusal.
 7. Config: all three keys read; any missing → one error naming all three.
 8. Notices match §3.3 verbatim (a table test over the strings — the words
