@@ -1,10 +1,12 @@
 # Chat interface — project plan
 
-**Status:** Ready to start, not started —
-[`chat-interface-requirements.md`](chat-interface-requirements.md)
-approved 2026-11-27; of §11's decisions, D4 (the Phase 1 blocker) and D5
-are closed, D1–D3 close before the phases that need them. Phase
-numbering here is independent of the forge roadmap's.
+**Status:** In progress — Phase 1 shipped (Sprint 72, reviewed as
+techdelight/daedalus#1); Phase 2 under way (Sprint 73, designed in
+[`chat-phase2-design.md`](chat-phase2-design.md)).
+[`chat-interface-requirements.md`](chat-interface-requirements.md) was
+approved 2026-11-27; of §11's decisions, D2–D5 are closed, D1 closes
+before Phase 4. Phase numbering here is independent of the forge
+roadmap's.
 **Date:** 2026-11-15
 **Revised:** 2026-11-27 — requirements R5 (topic-per-project): D4 rows gain
 an owning project, D5 added (topic lifecycle), Phases 2–4 pick up routing,
@@ -467,11 +469,20 @@ load concentrates at the start.
 - **D1** (before Phase 4): is a reason required on reject? Recommend yes —
   the Ledger requires one, and chat should not be the lower-friction way to
   reject work unexplained.
-- **D2** (before Phase 2): links in messages. Recommend omit by default,
-  optional `external-url` config knob.
-- **D3** (before Phase 2): process model. Recommend its own `daedalus chat`
-  subcommand/process — shared fate with nothing, per requirement N2 — over
-  hosting it inside the web server.
+- **D2** (before Phase 2): links in messages. **Decided** — closed
+  2026-11-28 at Phase 2 start: omit, unconditionally, in Phase 2. The
+  Ledger lives on localhost, so a URL in a chat message is dead on the
+  phone it was sent to; R1.3's "know they need to open the Ledger" is
+  satisfied by naming the task id. The `external-url` knob is NOT built —
+  it arrives if and when there is a reachable URL worth sending, a
+  configuration with its own exposure questions that deserve their own
+  review rather than a speculative key nobody can set truthfully today.
+- **D3** (before Phase 2): process model. **Decided** — closed 2026-11-28
+  at Phase 2 start: its own `daedalus chat` subcommand/process — shared
+  fate with nothing, per requirement N2 — over hosting it inside the web
+  server. Phase 1 already built the shape (cmd/daedalus/chat.go runs as
+  its own process per invocation); Phase 2 extends that process rather
+  than relocating it.
 - **D5** (before Phase 2): topic lifecycle, serving requirement R5.
   **Decided yes** — closed 2026-11-27, settled across PR #8's review
   rounds. One forum supergroup, its chat id in `config.json`; the bot is

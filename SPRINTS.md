@@ -2,7 +2,21 @@
 
 ## Current Sprint
 
-### Sprint 72: Chat Interface Phase 1 — the events operation, the vocabulary, the notifier spike
+### Sprint 73: Chat Interface Phase 2 — Telegram transport and notifications
+
+Goal: Outbound only: after this sprint the bot speaks, but listens to nothing except its own long poll (plan §5). Delivered as three stacked PRs, each with its own design and implementation review: the Telegram adapter, the D5 topic registry + config, and the live notifier. Done means the plan's Phase 2 exit checkpoint — the eleven-step live drill — with the phone-side steps documented as an operator runbook, since they need a real bot token and forum supergroup.
+
+Milestone: 23
+
+| # | Item | Status |
+|---|------|--------|
+| 1 | P2-M1 — the Telegram adapter (internal/chat/telegram): getUpdates long polling with backoff and jitter, sendMessage carrying message_thread_id, editMessageText, answerCallbackQuery, createForumTopic — raw net/http, zero new dependencies (invariant 5); typed error taxonomy including the thread-not-found detection D5's recreate path needs; tested against a fake Telegram HTTP server |  |
+| 2 | P2-M2 — config + the D5 topic registry: config.json keys (bot token, chat-id allowlist, forum group id) in the auth-token posture; the project→topic registry born empty beside the cursor at first start; create-on-first-send; stale-id recreate with the history-was-lost notice; the orphaned-history notice when the registry alone is missing; the one-time cold-start announcement in General when both files are absent |  |
+| 3 | P2-M3 — the live notifier: render the Phase 1 notify-set per R1.3 from named fields only (R4.6); route per R5.1 (task/project rows to the owning project's topic, queue/programme rows and the digest to General); backlog-on-reconnect digest counting per project; daedalus chat live mode next to --dry-run; non-allowlisted senders get silence and a log line naming the allowlist; the scriptable half of the Phase 2 exit drill against the fake server, plus the operator runbook for the phone-side steps |  |
+
+## Sprint History
+
+### Sprint 72: Chat Interface Phase 1 — the events operation, the vocabulary, the notifier spike (v0.55.0)
 
 Goal: Close the daemon-side surface and the event-moment mapping before any messenger code exists. Done means the plan's Phase 1 exit checkpoint: a scripted, assertion-counted drill — generate a known event sequence, kill and restart the tailer mid-stream, every event observed exactly once, cursor file matching the last seq. (Plan: docs/chat-interface-plan.md §4; decisions D4 and D5 are closed in §11.)
 
@@ -17,8 +31,6 @@ Milestone: 23
 | 5 | Event-moment inventory: classify all sixteen kinds keyed on (kind, to-state) — notify / ignore / missing-moment — by reading the emitters, not the schema comment; stated rows for task-less events (project-scoped route to topic, queue-scoped to General); deliver the table into this repo's docs  **DONE.** `docs/chat-events-inventory.md`: the rule (task rows into approval_required/verified/rejected/failed/expired, plus budget and proposal rows) with the per-kind table. Reading the emitters paid for itself: awaiting-approval is kind `approval` (and `waiver`), NOT `transition` as the plan guessed; `input_required` and `expired` have NO emitters (missing moments, recorded); the schema comment had drifted on both kinds and entity types (fixed, with `programme` as the undocumented seventh type). | Done |
 | 6 | Dry-run tailer: daedalus chat --dry-run tailing the new operation to stdout with a persisted cursor; poll cadence chosen against the single-connection store and recorded with its reason  **DONE.** `internal/chat.Tailer` + `daedalus chat --dry-run` (`--cursor`, `--poll`): at-least-once with the cursor persisted after each printed row, transient read errors retried with the cursor unmoved, SIGTERM ends between rows. Cadence: 2s, reason recorded at `DefaultPoll` — one bounded rowid scan holding the single connection for microseconds against the seconds real operations hold it. | Done |
 | 7 | Exit drill: scripted, assertion-counted (spike-forge-contract.sh style) — known event sequence, kill/restart mid-stream, every event exactly once, cursor file equals last seq  **DONE.** `scripts/drill-chat-tailer.sh`, 10 counted assertions, no Docker (fake runner/verifier, throwaway data dir): cold start prints nothing and lands the cursor on the latest seq; SIGTERM mid-stream (8 of 14 rows observed); restart finishes the stream; every event after the cold-start cursor observed exactly once; final cursor == last seq; notify and ignore verdicts both exercised live. Its own first run caught a drill bug — killing the wrapper subshell orphaned the tailer and two tailers double-observed — now pinned in a comment. | Done |
-
-## Sprint History
 
 ### Sprint 71: Suggestions that stay suggestions, and per-programme numbers (v0.54.0)
 
