@@ -213,7 +213,8 @@ the tailer — this is daedalus semantics over the adapter, not transport):
   missing key at `daedalus chat` startup is one actionable error naming all
   three keys and where they go — not three successive failures.
 - **`Topics`** — the registry state machine. One type owning the registry
-  file (`<data-dir>/chat/registry.json`, beside the cursor), the forum
+  file (`<data-dir>/chat/registry.json`, beside the cursor; format
+  `{"bornInLoss": bool, "topics": {"<project>": <threadID>}}`), the forum
   group id, and a two-method `Sender` interface (`SendMessage`,
   `CreateForumTopic` — M1's client satisfies it; tests hand in a script, no
   HTTP):
@@ -280,8 +281,18 @@ Decisions worth naming:
   guessing skips events (Phase 1); a corrupt registry heals forward by
   design (duplicate topics, never lost messages), so refusing would turn a
   recoverable state into an outage. The corrupt file is kept, renamed.
-- **Loss-mode is sticky for the process lifetime**, not per-create: the
-  state was detected at start and does not un-happen.
+- **Loss-mode is persisted in the registry file itself** — `"bornInLoss":
+  true` beside the topics map — not held as process state. Sticky-for-the-
+  process is not enough: row 2's own registry birth flips the pair to
+  present/present, so a RESTART would classify "normal" while the loss's
+  consequences (one duplicate topic per not-yet-posted project) are still
+  in the future — the action taken on the detection would erase the thing
+  that made it detectable, the same shape the eager birth fixed one turn
+  further out. A topic created against a loss-born registry gets the
+  hedged notice however many restarts have passed; the flag describes the
+  FILE, which is the right lifetime, and it never clears itself — its only
+  effect is a hedged sentence on a topic's first message, and clearing it
+  is an operator act (delete the field) if the noise ever outweighs it.
 - **`Start` runs before anything may write the cursor — a requirement of
   the PAIR, not a convention.** The classification reads registry × cursor
   as one snapshot; a tailer that cold-started first would turn a fresh
@@ -295,6 +306,17 @@ Decisions worth naming:
   only for `--dry-run`, which has no `Topics` and no announcements. M3's
   wiring is Start-then-Run in one goroutine, and §3.5's sequence test
   exercises the ORDER, not just the file states.
+- **Within row 4's birth: cursor FIRST, registry second.** Two files mean
+  three outcomes, and the orders are not equivalent: registry-first with a
+  failed cursor write leaves present/absent, which the next `Start` reads
+  as CURSOR LOSS and announces "an unknown number of events … were
+  skipped" — a flat false claim on an install where nothing was ever
+  delivered (disk full, read-only mount, killed mid-start all reach it).
+  Cursor-first degrades the same failure to absent/present — registry
+  loss — whose notice is conditional and therefore merely unnecessary,
+  never false. Two files cannot be renamed atomically, so ordering, not a
+  bigger mechanism, is the honest answer; §3.5 test 5e pins it from the
+  failure side.
 - **Announce BEFORE birth — the table's order is a decision, not layout.**
   The births are what flip the next start's classification to "normal", so
   they must come last: a failed announcement (Telegram down, a 429, no
@@ -385,6 +407,15 @@ Scripted `Sender` (records calls, programmable failures), real temp files:
    the absent files absent, and the next Start re-announces — the
    assertion that stops someone "tidying" the sequence into
    birth-then-announce, which would lose the notice permanently.
+5d. Loss-mode survives restart: enter loss-mode (registry absent, cursor
+   present), Start, RESTART (new Topics over the same files), and a
+   project's first topic still opens with the hedged notice — the
+   bornInLoss flag in the file, not process memory, is what carries it.
+5e. Birth order inside row 4: with the registry path made unwritable, a
+   fresh Start fails AFTER writing the cursor — and the next Start
+   classifies registry loss (hedged), never cursor loss (false). The
+   test that keeps a partial birth from telling the operator events were
+   skipped on an install that never delivered any.
 6. Corrupt registry: renamed aside, loss-mode entered, no refusal.
 7. Config: all three keys read; any missing → one error naming all three.
 8. Notices match §3.3 verbatim (a table test over the strings — the words
