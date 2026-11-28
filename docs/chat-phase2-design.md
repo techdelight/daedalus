@@ -117,7 +117,17 @@ envelope (`ok`, `result`, `error_code`, `description`,
   wait; the response still has to cross the network), and the other calls
   take short deadlines from their caller. The constructor pins the zero
   Timeout with a test, because `&http.Client{Timeout: 30 * time.Second}` is
-  the implementation everyone writes first.
+  the implementation everyone writes first. And because removing the
+  client-wide timeout trades one footgun for its opposite — a caller that
+  forgets a deadline gets an unbounded hang, and the failure that produces
+  no error is the one that hangs (a black-holed connection, silence in the
+  notifier loop, invariant 1 broken by omission) — every call applies a
+  **default deadline when the incoming `ctx` carries none**:
+  `context.WithTimeout` only if `ctx.Deadline()` is absent, per call, so
+  `GetUpdates`'s floor is the hold plus margin and the other two get a
+  short one. A FLOOR, not a policy: a caller's own deadline always wins,
+  because `WithTimeout` keeps the earlier of the two. Every call ends —
+  pinned by test 9.
 - **The token never reaches a log.** Telegram puts the credential in the
   URL PATH (`/bot<token>/<method>`), so any error that stringifies a URL
   leaks it. Every error this package returns carries the METHOD NAME only;
@@ -169,6 +179,10 @@ driven by tests written before the client exists:
    bounds, resets on success — table-driven with a seeded source.
 8. The zero-value and constructed client carry `HTTP.Timeout == 0`, with
    the long-poll dependency named in the failure message.
+9. Every call ends: a non-polling call against a server that never
+   responds, given `context.Background()`, returns with a deadline error
+   rather than hanging — the default-floor side of the decision test 8
+   pins from the other direction.
 
 ### 2.5 Checkpoint for this milestone
 
