@@ -220,9 +220,13 @@ the tailer — this is daedalus semantics over the adapter, not transport):
 
 ```go
 // Start detects the four file-states (registry × cursor present/absent),
-// gives the registry its birth (eager empty file — same moment as the
-// cursor, which is what keeps D5's detection rule true), and sends the
-// one-time announcements the state calls for. Returns after announcing;
+// sends the one-time announcements the state calls for, and — the part
+// that keeps the classification honest — gives BOTH files their birth in
+// the absent/absent case: the empty registry, and a cursor at the latest
+// seq (via the LatestSeq seam; same D4 value, same galloping search the
+// tailer uses). The component that CLASSIFIES the pair is the component
+// that CREATES the pair, so the classification cannot race whoever else
+// might have written one of the files first. Returns after announcing;
 // it never replays anything.
 func (t *Topics) Start(ctx context.Context) error
 
@@ -240,6 +244,18 @@ func (t *Topics) SendGeneral(ctx context.Context, text string) error
 recreate-once on `ErrThreadNotFound`, and every notice live BELOW it, so
 the notifier cannot forget one.
 
+`Topics` carries three seams, all interfaces or funcs so its tests run on
+scripted fakes and temp files: the two-method `Sender`, the registry/cursor
+paths, and `LatestSeq func(ctx) (int64, error)` — in live mode a closure
+over the control client reusing the tailer's exported galloping search, so
+there is exactly one implementation of "what does a fresh cursor say".
+
+**Concurrency contract: single-goroutine, like the tailer's loop it serves.**
+`Topics` holds an in-memory map and rewrites a file on create; it is NOT
+safe for concurrent use, and says so where M1's `Client` says the opposite.
+This sentence exists for M3's digest path, which is exactly where a second
+goroutine would otherwise arrive.
+
 ### 3.2 The state machine (D5, verbatim, as decisions)
 
 `Start` reads both files and classifies, exactly the four states the plan
@@ -250,7 +266,7 @@ documents:
 | present | present | normal | nothing |
 | absent/unreadable | present | **registry loss** (detectable: the cursor proves a prior run) | enter loss-mode: every topic created from now opens with the orphaned-history notice; an unreadable file is renamed aside (`registry.json.corrupt`) as evidence, not deleted |
 | present | absent | **cursor loss** (detectable: the registry proves a prior run) | send the cursor-lost announcement to General, once |
-| absent | absent | fresh install or wiped state — indistinguishable (D5) | send the cold-start announcement to General, once; both files are then born, which is what makes it once |
+| absent | absent | fresh install or wiped state — indistinguishable (D5) | send the cold-start announcement to General, once; `Start` then births BOTH files — the empty registry and a cursor at the latest seq — which is what makes it once |
 
 Decisions worth naming:
 
@@ -264,6 +280,18 @@ Decisions worth naming:
   recoverable state into an outage. The corrupt file is kept, renamed.
 - **Loss-mode is sticky for the process lifetime**, not per-create: the
   state was detected at start and does not un-happen.
+- **`Start` runs before anything may write the cursor — a requirement of
+  the PAIR, not a convention.** The classification reads registry × cursor
+  as one snapshot; a tailer that cold-started first would turn a fresh
+  install into registry-absent/cursor-present, i.e. loss-mode, and every
+  first topic on a brand-new install would open with a false
+  orphaned-history notice — the exact misreading the eager birth exists to
+  prevent, reborn as a startup-ordering bug. With `Start` owning both
+  births, live mode's tailer always FINDS a cursor and never cold-starts;
+  the tailer's own cold-start path remains only for `--dry-run`, which has
+  no `Topics` and no announcements. M3's wiring is Start-then-Run in one
+  goroutine, and §3.5's sequence test exercises the ORDER, not just the
+  file states.
 
 ### 3.3 The notices, verbatim
 
@@ -271,13 +299,26 @@ Written here so review happens on the words the operator reads:
 
 - cold start (both absent): `starting with no topic registry; if this
   install previously had topics, new ones will be created alongside them`
-- cursor lost (registry survives): `the event cursor was lost; events
-  before this point were not delivered — how many is unknowable. Resuming
-  from the present.`
+- cursor lost (registry survives): `the event cursor was lost: an unknown
+  number of events between the last delivery and now were skipped.
+  Resuming from the present.` — "between the last delivery and now" is
+  doing the work: everything up to the cursor's last save WAS delivered,
+  and the record of where that was is the thing that vanished, which is
+  also why the number is unknowable. The first draft said "events before
+  this point were not delivered", which an operator would read as "the
+  whole history was missed" and go hunting for approvals that were in fact
+  acted on.
 - topic recreated after hand-deletion (`ErrThreadNotFound` on send):
   `this topic was recreated — the old topic's history was deleted with it`
-- topic created in loss-mode: `this topic was recreated after a registry
-  loss — earlier history for this project lives in an older topic`
+- topic created in loss-mode: `this topic was created after a registry
+  loss — if this project had a topic before, its earlier history is in an
+  older one` — "created", not "recreated", and conditional on purpose: a
+  project whose FIRST-EVER event arrives during loss-mode gets a topic
+  that was never recreated and has no older history, and nothing can
+  distinguish that case (the registry that would know is the thing that
+  was lost), so the words carry the uncertainty instead of asserting the
+  common case. Dropping "recreated" also keeps it distinguishable from the
+  hand-deletion notice, which CAN say recreated truthfully.
 
 The last two differ because the facts differ (D5: deleted vs orphaned), and
 each is sent INTO the topic it describes, as its first message.
@@ -293,7 +334,14 @@ each is sent INTO the topic it describes, as its first message.
    send once. A second failure surfaces; retrying further would be the
    adapter's no-retry rule violated one layer up.
 4. Any other error surfaces untouched (429 included — the POLL loop owns
-   waiting, M3).
+   waiting, M3). Stated plainly because it is a delivery-guarantee gap,
+   accepted for Phase 2: **a 429 (or any send failure after the cursor
+   advanced) drops that one notification** — R1.2's at-least-once covers
+   the event LOG, not Telegram's acceptance of a message, and the next
+   event re-states the board. Tightening this (send-before-advance, or a
+   send-side retry budget) is a Phase 3+ decision, recorded here so the
+   drill reading "a notification was lost" knows it found a documented
+   limit, not a bug.
 
 ### 3.5 Testing (TDD, red first)
 
@@ -311,6 +359,13 @@ Scripted `Sender` (records calls, programmable failures), real temp files:
    opens with the orphaned-history notice — and the SAME scenario with
    both files absent does NOT (that is the cold-start case, announced in
    General instead).
+5b. The SEQUENCE, not the file states: on a fresh directory, Start then
+   a tailer run classifies cold-start (announcement once, no loss-mode,
+   no orphaned-history notice on the first project's topic) — the test
+   that fails under the startup-ordering bug, which test 5's direct
+   file-state construction cannot catch; plus: after Start, the tailer
+   finds a cursor and performs NO cold start of its own (one source of
+   truth for the initial value).
 6. Corrupt registry: renamed aside, loss-mode entered, no refusal.
 7. Config: all three keys read; any missing → one error naming all three.
 8. Notices match §3.3 verbatim (a table test over the strings — the words
