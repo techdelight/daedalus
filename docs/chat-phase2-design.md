@@ -220,14 +220,16 @@ the tailer — this is daedalus semantics over the adapter, not transport):
 
 ```go
 // Start detects the four file-states (registry × cursor present/absent),
-// sends the one-time announcements the state calls for, and — the part
-// that keeps the classification honest — gives BOTH files their birth in
-// the absent/absent case: the empty registry, and a cursor at the latest
-// seq (via the LatestSeq seam; same D4 value, same galloping search the
-// tailer uses). The component that CLASSIFIES the pair is the component
-// that CREATES the pair, so the classification cannot race whoever else
-// might have written one of the files first. Returns after announcing;
-// it never replays anything.
+// sends the announcements the state calls for, and then gives EVERY absent
+// file its birth: the empty registry when the registry is absent, and a
+// cursor at the latest seq (via the LatestSeq seam; same D4 value, same
+// galloping search the tailer uses) WHENEVER the cursor is absent — the
+// cursor-loss row as well as the fresh-install row, so "one source of
+// truth for the initial value" is true for all four rows, not three. The
+// component that CLASSIFIES the pair is the component that CREATES the
+// pair, so the classification cannot race whoever else might have written
+// one of the files first, and live mode's tailer ALWAYS finds a cursor.
+// Announce-before-birth is deliberate — see §3.2. Never replays anything.
 func (t *Topics) Start(ctx context.Context) error
 
 // Send renders nothing and routes nothing — it delivers text into the
@@ -265,7 +267,7 @@ documents:
 |---|---|---|---|
 | present | present | normal | nothing |
 | absent/unreadable | present | **registry loss** (detectable: the cursor proves a prior run) | enter loss-mode: every topic created from now opens with the orphaned-history notice; an unreadable file is renamed aside (`registry.json.corrupt`) as evidence, not deleted |
-| present | absent | **cursor loss** (detectable: the registry proves a prior run) | send the cursor-lost announcement to General, once |
+| present | absent | **cursor loss** (detectable: the registry proves a prior run) | send the cursor-lost announcement to General, once; `Start` then births the cursor at the latest seq |
 | absent | absent | fresh install or wiped state — indistinguishable (D5) | send the cold-start announcement to General, once; `Start` then births BOTH files — the empty registry and a cursor at the latest seq — which is what makes it once |
 
 Decisions worth naming:
@@ -286,12 +288,23 @@ Decisions worth naming:
   install into registry-absent/cursor-present, i.e. loss-mode, and every
   first topic on a brand-new install would open with a false
   orphaned-history notice — the exact misreading the eager birth exists to
-  prevent, reborn as a startup-ordering bug. With `Start` owning both
-  births, live mode's tailer always FINDS a cursor and never cold-starts;
-  the tailer's own cold-start path remains only for `--dry-run`, which has
-  no `Topics` and no announcements. M3's wiring is Start-then-Run in one
-  goroutine, and §3.5's sequence test exercises the ORDER, not just the
-  file states.
+  prevent, reborn as a startup-ordering bug. With `Start` birthing every
+  ABSENT file — the registry when missing, the cursor in BOTH rows where
+  it is missing (loss and fresh alike) — live mode's tailer always FINDS a
+  cursor and never cold-starts; the tailer's own cold-start path remains
+  only for `--dry-run`, which has no `Topics` and no announcements. M3's
+  wiring is Start-then-Run in one goroutine, and §3.5's sequence test
+  exercises the ORDER, not just the file states.
+- **Announce BEFORE birth — the table's order is a decision, not layout.**
+  The births are what flip the next start's classification to "normal", so
+  they must come last: a failed announcement (Telegram down, a 429, no
+  network at boot — all plausible at process start) then leaves the state
+  unclassified-as-announced, and the next `Start` re-announces —
+  at-least-once with a possible duplicate, the cursor's own posture. The
+  "natural" order — local setup, then network call — loses the
+  announcement PERMANENTLY: files present, next start reads "normal", and
+  the operator never learns why a second set of topics is appearing, which
+  is the entire job of that notice. §3.5 test 5c pins it.
 
 ### 3.3 The notices, verbatim
 
@@ -365,7 +378,13 @@ Scripted `Sender` (records calls, programmable failures), real temp files:
    that fails under the startup-ordering bug, which test 5's direct
    file-state construction cannot catch; plus: after Start, the tailer
    finds a cursor and performs NO cold start of its own (one source of
-   truth for the initial value).
+   truth for the initial value) — asserted for the CURSOR-LOSS row too,
+   where Start announces and then births the cursor, so the tailer's
+   cold start is unreachable in live mode on every row.
+5c. Announce-before-birth: a Start whose announcement send FAILS leaves
+   the absent files absent, and the next Start re-announces — the
+   assertion that stops someone "tidying" the sequence into
+   birth-then-announce, which would lose the notice permanently.
 6. Corrupt registry: renamed aside, loss-mode entered, no refusal.
 7. Config: all three keys read; any missing → one error naming all three.
 8. Notices match §3.3 verbatim (a table test over the strings — the words
