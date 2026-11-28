@@ -4,7 +4,7 @@
 
 ### Sprint 73: Chat Interface Phase 2 — Telegram transport and notifications
 
-Goal: Outbound only: after this sprint the bot speaks, but listens to nothing except its own long poll (plan §5). Delivered as three stacked PRs, each with its own design and implementation review: the Telegram adapter, the D5 topic registry + config, and the live notifier. Done means the plan's Phase 2 exit checkpoint — the eleven-step live drill — with the phone-side steps documented as an operator runbook, since they need a real bot token and forum supergroup.
+Goal: Outbound only: after this sprint the bot speaks, but listens to nothing except its own long poll (plan §5). Delivered as three stacked PRs, each with its own design and implementation review: the Telegram adapter, the D5 topic registry + config, and the live notifier. Done means the plan's Phase 2 exit checkpoint — the eleven-step live drill — with the phone-side steps as an operator checklist in the acceptance `- [ ]` form — the sprint closes on the TICKED boxes, not the written page, since only the operator holds the bot token and forum supergroup the live steps need.
 
 Milestone: 23
 
@@ -12,7 +12,7 @@ Milestone: 23
 |---|------|--------|
 | 1 | P2-M1 — the Telegram adapter (internal/chat/telegram): getUpdates long polling with backoff and jitter, sendMessage carrying message_thread_id, editMessageText, answerCallbackQuery, createForumTopic — raw net/http, zero new dependencies (invariant 5); typed error taxonomy including the thread-not-found detection D5's recreate path needs; tested against a fake Telegram HTTP server |  |
 | 2 | P2-M2 — config + the D5 topic registry: config.json keys (bot token, chat-id allowlist, forum group id) in the auth-token posture; the project→topic registry born empty beside the cursor at first start; create-on-first-send; stale-id recreate with the history-was-lost notice; the orphaned-history notice when the registry alone is missing; the one-time cold-start announcement in General when both files are absent |  |
-| 3 | P2-M3 — the live notifier: render the Phase 1 notify-set per R1.3 from named fields only (R4.6); route per R5.1 (task/project rows to the owning project's topic, queue/programme rows and the digest to General); backlog-on-reconnect digest counting per project; daedalus chat live mode next to --dry-run; non-allowlisted senders get silence and a log line naming the allowlist; the scriptable half of the Phase 2 exit drill against the fake server, plus the operator runbook for the phone-side steps |  |
+| 3 | P2-M3 — the live notifier: render the Phase 1 notify-set per R1.3 from named fields only (R4.6); route per R5.1 (task/project rows to the owning project's topic, queue/programme rows and the digest to General); backlog-on-reconnect digest counting per project; daedalus chat live mode next to --dry-run; non-allowlisted senders get silence and a log line naming the allowlist; the scriptable half of the Phase 2 exit drill against the fake server, plus the operator checklist (tickable, gating) for the phone-side steps |  |
 
 ## Sprint History
 

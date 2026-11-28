@@ -37,7 +37,7 @@ Three milestones, bounded by what each can be tested against:
 - **M3 — the live notifier**: renderer, router, digest, the `daedalus chat`
   live mode, and the allowlist silence. Wires M1 and M2 to the Phase 1
   tailer; carries the scriptable half of the Phase 2 exit drill and the
-  operator runbook for the phone-side steps.
+  tickable operator checklist for the phone-side steps (§4).
 
 Invariants carried from the plan, restated because every milestone touches
 them: zero new dependencies (invariant 5); the bot holds `CallerHuman` via
@@ -50,27 +50,28 @@ fields (R4.6); cursor semantics are untouched — Phase 2 replaces the tailer's
 ### 2.1 What it is
 
 One package, `internal/chat/telegram`, holding a typed client over the
-Telegram Bot API with exactly the five calls the plan names (§5 Work):
+Telegram Bot API with exactly the calls Phase 2 CONSUMES — three of the
+plan's five-call vocabulary; the other two are deferred to the phase that
+consumes them (see 2.3):
 
 ```go
 type Client struct {
     // BaseURL defaults to https://api.telegram.org and is injectable so the
     // whole package tests against an httptest server. Token is the BotFather
-    // credential (R4.3: never logged — see 2.4). HTTP is *http.Client; the
-    // zero value gets sane timeouts for the non-polling calls.
+    // credential (R4.3: never logged — see 2.2). HTTP is *http.Client whose
+    // Timeout stays ZERO — see the deadlines decision in 2.2; setting it is
+    // the obvious implementation and the broken one.
 }
 
 func (c *Client) GetUpdates(ctx context.Context, offset int64, timeout time.Duration) ([]Update, error)
 func (c *Client) SendMessage(ctx context.Context, chatID, threadID int64, text string) (Message, error)
-func (c *Client) EditMessageText(ctx context.Context, chatID, messageID int64, text string) error
-func (c *Client) AnswerCallbackQuery(ctx context.Context, callbackID, text string) error
 func (c *Client) CreateForumTopic(ctx context.Context, chatID int64, name string) (threadID int64, err error)
 ```
 
-Types (`Update`, `Message`, `Chat`, `User`, `CallbackQuery`) carry only the
-fields the later milestones read — update id, chat id, thread id, sender id,
-text, callback id/data. Telegram's envelope (`ok`, `result`, `error_code`,
-`description`, `parameters.retry_after`) is decoded in one place.
+Types (`Update`, `Message`, `Chat`, `User`) carry only the fields the later
+milestones read — update id, chat id, thread id, sender id, text. Telegram's
+envelope (`ok`, `result`, `error_code`, `description`,
+`parameters.retry_after`) is decoded in one place.
 
 ### 2.2 Decisions
 
@@ -89,8 +90,16 @@ text, callback id/data. Telegram's envelope (`ok`, `result`, `error_code`,
     lives in ONE function (`isThreadNotFound`) with its own test and a
     comment naming the brittleness — when Telegram rewords, one match
     breaks, visibly.
-  - **429 is backoff, not failure**: `RetryAfter` is surfaced and the
-    poll/send paths treat it as a wait, never an error to report upward.
+  - **A 429 is reported upward, typed** — `*APIError` with `RetryAfter`
+    set — and the CALLER waits, consistent with 2.3's no-retry rule: the
+    caller holds the cursor/backoff state that makes waiting safe, and a
+    `time.Sleep` inside a one-call-one-request package would be a hidden
+    retry. "Not a failure" is a statement about ESCALATION, not control
+    flow: a 429 is Telegram's routine rate signal, so the caller waits
+    `RetryAfter` and says nothing, where other `*APIError`s are reported to
+    the operator. (The first draft said "never an error to report upward,"
+    which contradicted 2.3 — both readings produce code, and that one puts
+    the sleep in the wrong package.)
 - **Long-poll semantics.** `GetUpdates` passes Telegram's `timeout` (the
   long-poll hold, default 50s) and `offset` — the last seen update id plus
   one, the same at-least-once cursor shape as the event tailer, kept by the
@@ -99,6 +108,16 @@ text, callback id/data. Telegram's envelope (`ok`, `result`, `error_code`,
   success) ships in this package as a small `Backoff` type because M3's poll
   loop and any future retry both need it, but applying it is the caller's
   loop — the adapter stays one-call-one-request.
+- **Deadlines come from the per-call `ctx`; `Client.HTTP.Timeout` stays
+  zero.** `http.Client.Timeout` is per-client and covers the whole exchange,
+  so any value sane for `SendMessage` (anything under 50s) kills every long
+  poll with a misleading `context deadline exceeded` against a server that
+  is behaving exactly as documented. Instead: `GetUpdates` derives a
+  deadline of the Telegram hold PLUS a travel margin (hold is the server's
+  wait; the response still has to cross the network), and the other calls
+  take short deadlines from their caller. The constructor pins the zero
+  Timeout with a test, because `&http.Client{Timeout: 30 * time.Second}` is
+  the implementation everyone writes first.
 - **The token never reaches a log.** Telegram puts the credential in the
   URL PATH (`/bot<token>/<method>`), so any error that stringifies a URL
   leaks it. Every error this package returns carries the METHOD NAME only;
@@ -118,6 +137,17 @@ is not the adapter's job. The adapter also does not retry: it reports, the
 caller decides, because the caller is the one holding the cursor/backoff
 state that makes a retry safe.
 
+**`EditMessageText` and `AnswerCallbackQuery` are deferred to Phase 4**,
+although the plan's §5 Work names them in its five-call list. Neither has a
+Phase 2 consumer, and the second answers a callback that can only exist if
+something sent an inline keyboard — which `SendMessage` here cannot do (no
+`reply_markup`). Shipping the answering half of a mechanism whose asking
+half does not exist would freeze `SendMessage`'s signature before its real
+constraint arrives; instead both calls land in Phase 4 together with
+`reply_markup`, carved from their actual consumer — the same reasoning the
+plan applies to the Slack adapter boundary. The plan's five-call list reads
+as the phase family's VOCABULARY, not M1's build order.
+
 ### 2.4 Testing (TDD, red first)
 
 A fake Telegram server (`httptest.Server`) speaking the real envelope,
@@ -129,13 +159,16 @@ driven by tests written before the client exists:
 2. A non-`ok` envelope becomes `*APIError` with code and description.
 3. The thread-not-found description → `ErrThreadNotFound` (and a near-miss
    description does not).
-4. 429 with `parameters.retry_after` surfaces `RetryAfter`.
+4. 429 with `parameters.retry_after` surfaces `RetryAfter` on the typed
+   error — reported, not slept on; no test may observe the adapter waiting.
 5. `GetUpdates` long-poll: `offset` and `timeout` travel; a hung server plus
    a cancelled context returns promptly with the context's error.
 6. Token redaction: a transport-level failure's error string does not
    contain the token (the test greps the error text).
 7. `Backoff`: grows exponentially, never exceeds the cap, jitters within
    bounds, resets on success — table-driven with a seeded source.
+8. The zero-value and constructed client carry `HTTP.Timeout == 0`, with
+   the long-poll dependency named in the failure message.
 
 ### 2.5 Checkpoint for this milestone
 
@@ -162,6 +195,12 @@ objective, state, the ask; project travels as the TOPIC, not text), the
 R5.1 router over M2's registry, the per-project reconnect digest into
 General, `daedalus chat` live mode beside `--dry-run`, update-draining that
 logs non-allowlisted senders and answers nothing, and the Phase 2 exit
-drill: steps that need no phone scripted against the fake server, the rest
-written as an operator runbook (a real bot token and forum supergroup are
-required, which only the operator holds).
+drill: steps that need no phone scripted against the fake server — which
+exercises request-building and the registry, NOT Telegram's real behaviour
+on deleted topics and General, and says so — and the live steps as an
+operator CHECKLIST in the acceptance list's `- [ ]` form. The sprint closes
+on the TICKED boxes, not the written page: a drill made
+one-assertion-per-step so a skipped step cannot read as green must not be
+closable by a document, which would be eleven skipped steps reading as
+green in a new costume. The checklist needs a real bot token and forum
+supergroup, which only the operator holds.

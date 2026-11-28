@@ -166,7 +166,10 @@ its own long poll.
 - `internal/chat/telegram`: `getUpdates` long polling with backoff and
   jitter, `sendMessage` (carrying `message_thread_id`), `editMessageText`,
   `answerCallbackQuery`, `createForumTopic` — raw
-  `net/http`, still zero new dependencies (invariant 5).
+  `net/http`, still zero new dependencies (invariant 5). This list is the
+  phase family's vocabulary; `editMessageText` and `answerCallbackQuery`
+  are BUILT in Phase 4 with their consumer and `reply_markup`
+  (chat-phase2-design.md §2.3), so Phase 2 ships the three calls it uses.
 - Config: bot token, allowlist, and the forum group id in `config.json`
   per requirements R4.3/R4.1 and decision D5. Setup is a documented
   one-time step: create a forum supergroup, add the bot as admin with
