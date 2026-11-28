@@ -559,7 +559,7 @@ func (ws *WebServer) handleGlobalEvents(w http.ResponseWriter, r *http.Request) 
 	var limit int
 	if raw := r.URL.Query().Get("since"); raw != "" {
 		v, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil {
+		if err != nil || v < 0 {
 			http.Error(w, "invalid since: "+raw, http.StatusBadRequest)
 			return
 		}
@@ -567,7 +567,7 @@ func (ws *WebServer) handleGlobalEvents(w http.ResponseWriter, r *http.Request) 
 	}
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		v, err := strconv.Atoi(raw)
-		if err != nil {
+		if err != nil || v < 0 {
 			http.Error(w, "invalid limit: "+raw, http.StatusBadRequest)
 			return
 		}

@@ -62,8 +62,12 @@ func Notify(g control.GlobalEvent) bool {
 		return false
 	}
 	switch g.To {
-	case control.StateApprovalRequired, control.StateVerified, control.StateRejected,
-		control.StateFailed, control.StateExpired:
+	case control.StateApprovalRequired, control.StateInputRequired, control.StateVerified,
+		control.StateRejected, control.StateFailed, control.StateExpired:
+		// input_required and expired have no emitters today (inventory,
+		// "missing moments") — they are in the set NOW so that the day an
+		// emitter lands the moment notifies without anyone editing this
+		// function, which is the promise the stated rule makes.
 		return true
 	}
 	return false
@@ -103,8 +107,11 @@ func (t *Tailer) Run(ctx context.Context) error {
 		// seq, never zero — a cold start has no claim to history it never saw,
 		// and zero on a mature board would replay everything (and, in Phase 2,
 		// materialize a topic for every project that ever emitted an event).
-		cur, err = t.latestSeq()
+		cur, err = t.latestSeq(ctx)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil // interrupted during cold start — nothing persisted, next start redoes it
+			}
 			return fmt.Errorf("chat: finding the latest seq for a fresh cursor: %w", err)
 		}
 		if err := t.saveCursor(cur); err != nil {
@@ -144,6 +151,13 @@ func (t *Tailer) drain(ctx context.Context, cur int64) (int64, error) {
 			}
 			t.printRow(g)
 			cur = g.Seq
+			// Persisting after EVERY row is a recorded trade, not an accident:
+			// R1.2's at-least-once-with-seq-dedup would permit saving once per
+			// page (same never-skip property, far fewer file operations), at
+			// the price of up to pageSize duplicate rows after a kill. Phase 1
+			// buys minimal duplicates with a temp-file-plus-rename per event;
+			// if backlog-drain throughput ever matters, per-page is the lever,
+			// and the drill's exactly-once assertion is what has to be renegotiated.
 			if err := t.saveCursor(cur); err != nil {
 				return cur, err
 			}
@@ -168,23 +182,57 @@ func (t *Tailer) printRow(g control.GlobalEvent) {
 		g.Seq, verdict, g.Kind, g.EntityType, g.EntityID, g.To, g.TaskID, g.Project, note)
 }
 
-// latestSeq pages through the log without printing, returning the last seq
-// (zero on an empty log). The one-time full read is wire cost only — D4's
-// never-replay is about what gets observed as output, and nothing here is.
-func (t *Tailer) latestSeq() (int64, error) {
-	var cur int64
+// latestSeq finds max(seq) without reading the log: a galloping probe then a
+// binary search over `since` with limit=1 — O(log max) single-row reads, each
+// one index seek against the store, instead of paging the whole history.
+// That matters twice over on a cold start: it runs against the store's single
+// connection (the one DefaultPoll's budget reasons about), and the cold-start
+// path is also the post-state-loss path (D5) — exactly when an operator is
+// watching. Nothing here is observed as output, so D4's never-replay holds.
+func (t *Tailer) latestSeq(ctx context.Context) (int64, error) {
+	// probe returns the first seq strictly after s, or 0 if none exists.
+	probe := func(s int64) (int64, error) {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		rows, err := t.Source.GlobalEvents(s, 1)
+		if err != nil || len(rows) == 0 {
+			return 0, err
+		}
+		return rows[0].Seq, nil
+	}
+	known, err := probe(0)
+	if err != nil || known == 0 {
+		return 0, err // empty log, or error
+	}
+	// Gallop: double the jump until a window with no rows past it is found.
+	gap := int64(1)
 	for {
-		events, err := t.Source.GlobalEvents(cur, pageSize)
+		next, err := probe(known + gap)
 		if err != nil {
 			return 0, err
 		}
-		if len(events) > 0 {
-			cur = events[len(events)-1].Seq
+		if next == 0 {
+			break // max is in (known, known+gap]
 		}
-		if len(events) < pageSize {
-			return cur, nil
+		known, gap = next, gap*2
+	}
+	// Binary search (known, known+gap]: lo is always a real seq, and no row
+	// exists past hi.
+	lo, hi := known, known+gap
+	for lo < hi {
+		mid := (lo + hi) / 2 // lo <= mid < hi
+		next, err := probe(mid)
+		if err != nil {
+			return 0, err
+		}
+		if next == 0 {
+			hi = mid
+		} else {
+			lo = next
 		}
 	}
+	return lo, nil
 }
 
 // loadCursor reads the persisted cursor. (value, false, nil) means no cursor

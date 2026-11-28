@@ -15,9 +15,15 @@ The notify-set reduces to one derivable rule plus two kind-keyed rows, which
 is the form least likely to rot:
 
 > **Notify on a `task`-entity row entering one of
-> {`approval_required`, `verified`, `rejected`, `failed`, `expired`} —
-> whatever its kind — plus any `budget` row, plus any `proposal` row.
-> Everything else is ignore.**
+> {`approval_required`, `input_required`, `verified`, `rejected`, `failed`,
+> `expired`} — whatever its kind — plus any `budget` row, plus any
+> `proposal` row. Everything else is ignore.**
+
+Two of those states (`input_required`, `expired`) have no emitter today —
+see "missing moments" below. They are in the set NOW, and in `Notify`'s
+switch, so the day an emitter lands the moment notifies without anyone
+editing the classifier; a rule that needed editing first would be a promise,
+not a rule.
 
 Why the rule works, measured against the emitters:
 
@@ -83,8 +89,9 @@ both fields empty.
    treats this as at least as urgent as the approval moment, so the gap is
    real. **Proposed read-only addition** (not built in Phase 1): when the
    session observer can detect an agent waiting on input, a
-   `(transition, input_required)` task row — the notify rule above already
-   covers it the day it exists. Until then the chat interface simply cannot
+   `(transition, input_required)` task row — the notify rule above, and the
+   `Notify` switch that implements it, both carry `input_required` already,
+   so the moment notifies the day it exists. Until then the chat interface simply cannot
    deliver this moment, and saying so here beats discovering it in Phase 2.
 2. **`expired` is never emitted.** Consistent with M18's honest wall-clock
    finding (bookkeeping plus context cancellation, not process death). The

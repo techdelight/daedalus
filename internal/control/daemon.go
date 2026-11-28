@@ -344,16 +344,19 @@ func (s *Server) handleGlobalEvents(w http.ResponseWriter, r *http.Request) {
 	var limit int
 	if raw := r.URL.Query().Get("since"); raw != "" {
 		v, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid since %q: %w", raw, err))
+		if err != nil || v < 0 {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid since %q: a cursor is a non-negative seq", raw))
 			return
 		}
 		since = v
 	}
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		v, err := strconv.Atoi(raw)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid limit %q: %w", raw, err))
+		// A negative limit is garbled, not "unlimited": the store reads <= 0
+		// as no limit, and this handler's own rule is that a present-but-
+		// garbled parameter answers 400 rather than a silent default.
+		if err != nil || v < 0 {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid limit %q: want a non-negative integer", raw))
 			return
 		}
 		limit = v

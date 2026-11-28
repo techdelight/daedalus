@@ -130,9 +130,13 @@ func Open(path string, opts ...Option) (*Store, error) {
 	// concurrent writers, because seq is allocated at insert but visible at
 	// commit — a reader polling between two out-of-order commits advances past
 	// the unseen row. One connection serializes every write, so that
-	// interleaving cannot happen. Widening this pool breaks the cursor's
-	// invariant even though no test of the tailer itself can show it;
-	// TestStoreSerializesWritesForTheEventCursor pins it.
+	// interleaving cannot happen — WITHIN this process. The guarantee also
+	// rests on control.db having exactly one opener: in production only the
+	// daemon calls Open (the CLI and every UI go over the socket), and a
+	// second process opening the store directly would break the cursor
+	// invariant with every test here still green. Widening this pool breaks
+	// it too, even though no test of the tailer itself can show it;
+	// TestStoreSerializesWritesForTheEventCursor pins the pool size.
 	db.SetMaxOpenConns(1)
 	s := &Store{db: db, clock: func() time.Time { return time.Now().UTC() }}
 	for _, o := range opts {
@@ -1790,11 +1794,13 @@ func (s *Store) ListEventsForTask(taskID string) ([]Event, error) {
 // time where the join SQL already lives (ListEventsForTask writes the same
 // join in the other direction).
 //
-// TaskID is empty for task-less events; Project is empty only for
-// queue-scoped events, which own neither (a project-scoped event names its
-// project as the entity id). The notifier routes on Project (R5.1) and
-// renders on TaskID (R1.3), which is why the store resolves both instead of
-// handing the client rows it cannot use without an O(tasks) sweep.
+// TaskID is empty for task-less events. An empty Project means no owning
+// project — queue- and programme-scoped rows, task-less proposal rows, and
+// any row whose owner cannot be resolved — and the notifier routes those to
+// General (R5.1); a project-scoped event names its project as the entity id.
+// The notifier routes on Project and renders on TaskID (R1.3), which is why
+// the store resolves both instead of handing the client rows it cannot use
+// without an O(tasks) sweep.
 type GlobalEvent struct {
 	Event
 	TaskID  string `json:"taskId,omitempty"`

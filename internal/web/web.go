@@ -301,11 +301,13 @@ func (ws *WebServer) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/control/targets/lag", ws.handleTargetLags)
 	mux.HandleFunc("GET /api/control/adoptions", ws.handleAdoptions)
 	mux.HandleFunc("GET /api/control/programmes", ws.handleListProgrammes)
+	// The whole board's event log (D4) — a collection read, served by the
+	// human-socket client this server already is.
+	mux.HandleFunc("GET /api/control/events", ws.handleGlobalEvents)
 
 	// Reads about one entity.
 	mux.HandleFunc("GET /api/control/tasks/{id}", ws.handleTaskStatus)
 	mux.HandleFunc("GET /api/control/tasks/{id}/events", ws.handleTaskEvents)
-	mux.HandleFunc("GET /api/control/events", ws.handleGlobalEvents)
 	mux.HandleFunc("GET /api/control/tasks/{id}/dependencies", ws.handleTaskDependencies)
 	mux.HandleFunc("GET /api/control/jobs/{id}/steering", ws.handleJobSteering)
 

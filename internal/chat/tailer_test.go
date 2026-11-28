@@ -67,16 +67,24 @@ func runTailer(t *testing.T, tl *Tailer, wantLines int) string {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- tl.Run(ctx) }()
+	// Wait for the wanted lines AND the cursor file: the cold start writes the
+	// cursor before printing anything, and cancelling before that write would
+	// make a zero-line expectation pass vacuously.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		mu.Lock()
 		lines := strings.Count(out.String(), "\n")
 		mu.Unlock()
-		if lines >= wantLines || time.Now().After(deadline) {
+		_, statErr := os.Stat(tl.CursorPath)
+		if (lines >= wantLines && statErr == nil) || time.Now().After(deadline) {
 			break
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
+	// Grace: several poll cycles after the condition holds, so "prints
+	// nothing" assertions are about behaviour, not about a cancel that
+	// outran the first poll.
+	time.Sleep(100 * time.Millisecond)
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("Run: %v", err)
@@ -129,6 +137,8 @@ func TestNotify_AppliesTheInventoryRule(t *testing.T) {
 	}{
 		{"awaiting approval (approval kind)", taskEvent(1, control.EventApproval, control.StateApprovalRequired), true},
 		{"awaiting approval via waiver", taskEvent(2, control.EventWaiver, control.StateApprovalRequired), true},
+		{"input_required notifies the day its emitter exists", taskEvent(11, control.EventTransition, control.StateInputRequired), true},
+		{"expired, same promise", taskEvent(12, control.EventTransition, control.StateExpired), true},
 		{"verified", taskEvent(3, control.EventVerification, control.StateVerified), true},
 		{"rejected after failed run", taskEvent(4, control.EventRejection, control.StateRejected), true},
 		{"reconcile terminal, plain kind", taskEvent(5, control.EventTransition, control.StateFailed), true},
@@ -206,6 +216,59 @@ func TestTailer_ObservesNewEventsExactlyOnceAndResumes(t *testing.T) {
 	out3 := runTailer(t, tl3, 1)
 	if !strings.HasPrefix(out3, "4\tnotify\t") {
 		t.Errorf("post-restart event line = %q, want seq 4 notify", out3)
+	}
+}
+
+// countingSource wraps scriptedSource and counts reads, so a test can pin
+// that the cold-start search is logarithmic rather than a full-log page-through.
+type countingSource struct {
+	scriptedSource
+	calls int
+}
+
+func (c *countingSource) GlobalEvents(since int64, limit int) ([]control.GlobalEvent, error) {
+	c.calls++
+	return c.scriptedSource.GlobalEvents(since, limit)
+}
+
+// TestLatestSeq_FindsTheMaxInLogarithmicReads drives the galloping binary
+// search directly: the answer must be exact (including on sparse seqs — no
+// density assumption), and the read count must stay O(log max), which is the
+// whole reason the full-log scan was replaced.
+func TestLatestSeq_FindsTheMaxInLogarithmicReads(t *testing.T) {
+	cases := []struct {
+		name string
+		seqs []int64
+	}{
+		{"empty log", nil},
+		{"one event", []int64{1}},
+		{"dense", func() []int64 {
+			out := make([]int64, 2500)
+			for i := range out {
+				out[i] = int64(i + 1)
+			}
+			return out
+		}()},
+		{"sparse with gaps", []int64{5, 9, 10, 400, 401, 7919}},
+	}
+	for _, tc := range cases {
+		src := &countingSource{}
+		var want int64
+		for _, s := range tc.seqs {
+			src.append(taskEvent(s, control.EventTransition, control.StateQueued))
+			want = s
+		}
+		tl := &Tailer{Source: src}
+		got, err := tl.latestSeq(context.Background())
+		if err != nil {
+			t.Fatalf("%s: latestSeq: %v", tc.name, err)
+		}
+		if got != want {
+			t.Errorf("%s: latestSeq = %d, want %d", tc.name, got, want)
+		}
+		if src.calls > 40 {
+			t.Errorf("%s: latestSeq used %d reads — that is a scan, not a search", tc.name, src.calls)
+		}
 	}
 }
 

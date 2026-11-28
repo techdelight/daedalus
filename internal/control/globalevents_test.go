@@ -249,10 +249,13 @@ func TestGlobalEvents_WireRoundTripAndAgentSocketRefusal(t *testing.T) {
 	// A garbled cursor is a 400, not a silent zero — a tailer that mistyped its
 	// cursor must hear so rather than re-receive the whole log as if new.
 	handler := NewServer(svc).Handler()
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/events?since=notanumber", nil))
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("GET /events?since=notanumber = %d, want 400", rec.Code)
+	for _, q := range []string{"since=notanumber", "limit=-5", "since=-1"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/events?"+q, nil))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("GET /events?%s = %d, want 400 — garbled includes negative, "+
+				"which the store would silently read as unlimited/from-the-start", q, rec.Code)
+		}
 	}
 	// And the log takes no writes here either (§6), same as /tasks/{id}/events.
 	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
