@@ -167,6 +167,9 @@ func TestNonOKEnvelopeBecomesAPIError(t *testing.T) {
 	if !strings.Contains(err.Error(), "sendMessage") {
 		t.Errorf("api error %q does not name the method", err)
 	}
+	if strings.Count(err.Error(), "telegram:") != 1 {
+		t.Errorf("api error %q stutters the package prefix; call() supplies it once", err)
+	}
 	if _, err2 := c.CreateForumTopic(context.Background(), 1, "x"); err2 == nil ||
 		!strings.Contains(err2.Error(), "createForumTopic") || err2.Error() == err.Error() {
 		t.Errorf("two different calls produced indistinguishable errors: %q vs %q", err, err2)

@@ -119,8 +119,11 @@ type APIError struct {
 	RetryAfter  time.Duration
 }
 
+// Error renders without the package prefix: every *APIError that reaches a
+// log is wrapped by call(), which already supplies "telegram: <method>:" —
+// keeping a prefix here made every operator-facing error stutter.
 func (e *APIError) Error() string {
-	return fmt.Sprintf("telegram: api error %d: %s", e.Code, e.Description)
+	return fmt.Sprintf("api error %d: %s", e.Code, e.Description)
 }
 
 // ErrThreadNotFound is the D5 recreate trigger: a send into a topic that was
