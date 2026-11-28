@@ -1,7 +1,8 @@
 # Chat interface — Phase 2 design
 
-**Status:** M1 designed, awaiting design review; M2 and M3 are sketched here
-and get their design sections when their PRs open.
+**Status:** M1 shipped (PR #2: three design rounds, two implementation
+rounds); M2 designed, awaiting design review (PR #3); M3 sketched, designed
+when its PR opens.
 **Date:** 2026-11-28
 **Governing documents:**
 [`chat-interface-requirements.md`](chat-interface-requirements.md) (approved),
@@ -198,16 +199,122 @@ diff empty; no import of `internal/chat/telegram` from anywhere yet (the
 wiring is M3's, and importing early would smuggle design decisions past M2's
 review).
 
-## 3. M2 — config + the topic registry (sketch; designed in its own PR)
+## 3. M2 — config + the topic registry
 
-The three `config.json` keys (`chat-bot-token`, `chat-allowlist`,
-`chat-forum-group`) read the way `auth-token` is read; the registry file
-beside the cursor implementing D5 verbatim — born empty at first start,
-create-on-first-send via M1's `CreateForumTopic`, stale-id recreate on
-`ErrThreadNotFound` with the history-was-lost notice, the orphaned-history
-notice when the registry alone is missing, the one-time cold-start
-announcement when both files are absent. Pure functions over two files and
-two adapter calls; every notice and both detection rules get table tests.
+### 3.1 What it is
+
+D5 made real, in two pieces inside `internal/chat` (package `chat`, beside
+the tailer — this is daedalus semantics over the adapter, not transport):
+
+- **The three `config.json` keys**, read in the `auth-token` posture
+  (entered once, never committed, never logged — R4.3): `chat-bot-token`
+  (the BotFather credential), `chat-allowlist` (Telegram user ids,
+  requirement R4.1), `chat-forum-group` (the supergroup's chat id, D5). A
+  missing key at `daedalus chat` startup is one actionable error naming all
+  three keys and where they go — not three successive failures.
+- **`Topics`** — the registry state machine. One type owning the registry
+  file (`<data-dir>/chat/registry.json`, beside the cursor), the forum
+  group id, and a two-method `Sender` interface (`SendMessage`,
+  `CreateForumTopic` — M1's client satisfies it; tests hand in a script, no
+  HTTP):
+
+```go
+// Start detects the four file-states (registry × cursor present/absent),
+// gives the registry its birth (eager empty file — same moment as the
+// cursor, which is what keeps D5's detection rule true), and sends the
+// one-time announcements the state calls for. Returns after announcing;
+// it never replays anything.
+func (t *Topics) Start(ctx context.Context) error
+
+// Send renders nothing and routes nothing — it delivers text into the
+// project's topic, creating or recreating the topic as D5 requires, with
+// the right notice in the right case. threadID bookkeeping never escapes.
+func (t *Topics) Send(ctx context.Context, project, text string) error
+
+// SendGeneral delivers to the General topic (threadID 0 — the adapter's
+// omit-when-zero spelling). Queue/programme rows, announcements, digest.
+func (t *Topics) SendGeneral(ctx context.Context, text string) error
+```
+
+`Send` is the single seam M3 renders into: resolve-or-create, the
+recreate-once on `ErrThreadNotFound`, and every notice live BELOW it, so
+the notifier cannot forget one.
+
+### 3.2 The state machine (D5, verbatim, as decisions)
+
+`Start` reads both files and classifies, exactly the four states the plan
+documents:
+
+| registry | cursor | meaning | action |
+|---|---|---|---|
+| present | present | normal | nothing |
+| absent/unreadable | present | **registry loss** (detectable: the cursor proves a prior run) | enter loss-mode: every topic created from now opens with the orphaned-history notice; an unreadable file is renamed aside (`registry.json.corrupt`) as evidence, not deleted |
+| present | absent | **cursor loss** (detectable: the registry proves a prior run) | send the cursor-lost announcement to General, once |
+| absent | absent | fresh install or wiped state — indistinguishable (D5) | send the cold-start announcement to General, once; both files are then born, which is what makes it once |
+
+Decisions worth naming:
+
+- **The registry is born EMPTY at `Start`, not lazily at first send** — the
+  premise of the detection rule (D5: both files share a birth moment; lazy
+  creation misreads a quiet-board restart as a loss).
+- **A corrupt registry is a LOSS, not a refusal** — the asymmetry with the
+  cursor is deliberate and documented: a corrupt CURSOR refuses because
+  guessing skips events (Phase 1); a corrupt registry heals forward by
+  design (duplicate topics, never lost messages), so refusing would turn a
+  recoverable state into an outage. The corrupt file is kept, renamed.
+- **Loss-mode is sticky for the process lifetime**, not per-create: the
+  state was detected at start and does not un-happen.
+
+### 3.3 The notices, verbatim
+
+Written here so review happens on the words the operator reads:
+
+- cold start (both absent): `starting with no topic registry; if this
+  install previously had topics, new ones will be created alongside them`
+- cursor lost (registry survives): `the event cursor was lost; events
+  before this point were not delivered — how many is unknowable. Resuming
+  from the present.`
+- topic recreated after hand-deletion (`ErrThreadNotFound` on send):
+  `this topic was recreated — the old topic's history was deleted with it`
+- topic created in loss-mode: `this topic was recreated after a registry
+  loss — earlier history for this project lives in an older topic`
+
+The last two differ because the facts differ (D5: deleted vs orphaned), and
+each is sent INTO the topic it describes, as its first message.
+
+### 3.4 Send, exactly
+
+1. Look up the project in the in-memory map (loaded at Start). Miss →
+   `CreateForumTopic`, persist (atomic temp+rename, same idiom as the
+   cursor), send the loss-mode notice first if in loss-mode.
+2. Send the text with the topic's thread id.
+3. On `ErrThreadNotFound` — the hand-deletion case — recreate ONCE:
+   `CreateForumTopic`, persist, send the history-was-lost notice, retry the
+   send once. A second failure surfaces; retrying further would be the
+   adapter's no-retry rule violated one layer up.
+4. Any other error surfaces untouched (429 included — the POLL loop owns
+   waiting, M3).
+
+### 3.5 Testing (TDD, red first)
+
+Scripted `Sender` (records calls, programmable failures), real temp files:
+
+1. Four-state table test over `Start`: each state produces exactly the
+   announcements of §3.2's table and the right files afterwards.
+2. Start twice (no events between): the second start announces NOTHING —
+   the eager birth is what makes "one-time" true.
+3. `Send` to an unknown project creates, persists, then delivers; to a
+   known project delivers without creating; the registry file round-trips.
+4. Hand-deletion: scripted `ErrThreadNotFound` → recreate once, notice
+   first, send retried once; a second consecutive failure surfaces.
+5. Loss-mode: with cursor present and registry absent, a created topic
+   opens with the orphaned-history notice — and the SAME scenario with
+   both files absent does NOT (that is the cold-start case, announced in
+   General instead).
+6. Corrupt registry: renamed aside, loss-mode entered, no refusal.
+7. Config: all three keys read; any missing → one error naming all three.
+8. Notices match §3.3 verbatim (a table test over the strings — the words
+   are the design).
 
 ## 4. M3 — the live notifier (sketch; designed in its own PR)
 
