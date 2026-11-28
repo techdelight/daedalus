@@ -1,8 +1,8 @@
 # Chat interface — Phase 2 design
 
 **Status:** M1 shipped (PR #2: three design rounds, two implementation
-rounds); M2 designed, awaiting design review (PR #3); M3 sketched, designed
-when its PR opens.
+rounds); M2 design approved (PR #3, six rounds) and implemented, in
+implementation review; M3 sketched, designed when its PR opens.
 **Date:** 2026-11-28
 **Governing documents:**
 [`chat-interface-requirements.md`](chat-interface-requirements.md) (approved),
@@ -34,7 +34,8 @@ Three milestones, bounded by what each can be tested against:
 - **M2 — config + the topic registry**: D5 made real. The three
   `config.json` keys, and the project→topic registry with its full lifecycle
   — born empty beside the cursor, create-on-first-send, stale-id recreate,
-  the three notices. A state machine over two files and two adapter calls.
+  the four notices of §3.3. A state machine over two files and two adapter
+  calls.
 - **M3 — the live notifier**: renderer, router, digest, the `daedalus chat`
   live mode, and the allowlist silence. Wires M1 and M2 to the Phase 1
   tailer; carries the scriptable half of the Phase 2 exit drill and the
@@ -271,8 +272,14 @@ goroutine would otherwise arrive.
 `Start` reads both files and classifies, exactly the four states the plan
 documents:
 
-An UNREADABLE registry is renamed aside first (`registry.json.corrupt` —
-evidence, never deleted) and then classifies as ABSENT; what that absence
+An UNREADABLE registry is renamed aside first — to the first free name in
+`registry.json.corrupt`, `.corrupt.1`, `.corrupt.2`, … (a counter, not a
+clock: `Topics` has no clock seam and a filename is no reason to add one) —
+and then classifies as ABSENT. The counter is what makes "evidence, never
+deleted" TRUE on the second corruption: a fixed name would overwrite the
+first artefact exactly when an operator most wants both, and the first is
+the more valuable one — written by whatever went wrong originally, where
+the second may be downstream of it; what that absence
 MEANS depends on the cursor, which is why the rename cannot skip the table:
 
 | registry | cursor | meaning | action |
@@ -443,7 +450,10 @@ Scripted `Sender` (records calls, programmable failures), real temp files:
    bornInLoss false) — not as loss, whose justification is the cursor
    that is not there. The renamed-aside file exists afterwards in both
    unreadable rows.
-6. Corrupt registry: renamed aside, loss-mode entered, no refusal.
+6. Corrupt registry WITH the cursor present: renamed aside, loss-mode
+   entered, no refusal (5f is this test's other half, without the
+   cursor); a SECOND corruption renames to `.corrupt.1` and the first
+   artefact survives.
 7. Config: all three keys read; any missing → one error naming all three.
 8. Notices match §3.3 verbatim (a table test over the strings — the words
    are the design).

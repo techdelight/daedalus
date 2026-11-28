@@ -16,6 +16,15 @@ type AppConfig struct {
 	Agent           *string `json:"agent,omitempty"` // legacy: maps to Runner for backward compat
 	AuthToken       *string `json:"auth-token,omitempty"`
 	AuthExpiry      *int    `json:"auth-expiry,omitempty"` // session expiry in hours
+
+	// The chat interface's three keys (chat-interface requirements R4.1/R4.3,
+	// plan D5; read by internal/chat.ConfigFromApp). Same posture as
+	// auth-token: entered once, never committed, never logged. They are NOT
+	// mapped into core.Config by ApplyAppConfig — only `daedalus chat` reads
+	// them, straight off this struct.
+	ChatBotToken   *string `json:"chat-bot-token,omitempty"`
+	ChatAllowlist  []int64 `json:"chat-allowlist,omitempty"`
+	ChatForumGroup *int64  `json:"chat-forum-group,omitempty"`
 }
 
 // ApplyAppConfig sets fields on cfg from app only when the cfg field is still
