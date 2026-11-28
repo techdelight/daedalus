@@ -161,6 +161,65 @@ func TestNonOKEnvelopeBecomesAPIError(t *testing.T) {
 	if api.Code != 400 || !strings.Contains(api.Description, "chat not found") {
 		t.Errorf("APIError = %+v, want code 400 and the description", api)
 	}
+	// The error text must say WHICH call failed: a sendMessage 400 (wrong
+	// chat/stale thread) and a createForumTopic 400 (bot not promoted) are
+	// different problems with different fixes, and the operator reads this.
+	if !strings.Contains(err.Error(), "sendMessage") {
+		t.Errorf("api error %q does not name the method", err)
+	}
+	if _, err2 := c.CreateForumTopic(context.Background(), 1, "x"); err2 == nil ||
+		!strings.Contains(err2.Error(), "createForumTopic") || err2.Error() == err.Error() {
+		t.Errorf("two different calls produced indistinguishable errors: %q vs %q", err, err2)
+	}
+}
+
+// --- implementation review, finding 2: the read cap detects truncation and
+// names OUR cap, and getUpdates bounds its page at the source ------------------
+
+func TestOversizeResponseNamesOurCap(t *testing.T) {
+	const token = "123:secret"
+	huge := `{"ok":true,"result":[{"update_id":1,"message":{"message_id":1,"chat":{"id":1},"text":"` +
+		strings.Repeat("a", 5<<20) + `"}}]}`
+	f := newFakeTelegram(t, token, func(string, url.Values) (int, string) { return 200, huge })
+	c := clientFor(f, token)
+	_, err := c.GetUpdates(context.Background(), 0, time.Second)
+	if err == nil {
+		t.Fatal("a truncated oversize page returned nil")
+	}
+	if !strings.Contains(err.Error(), "cap") {
+		t.Errorf("truncation error %q must name OUR read cap, not blame the server's response", err)
+	}
+}
+
+func TestGetUpdatesBoundsThePage(t *testing.T) {
+	const token = "123:secret"
+	f := newFakeTelegram(t, token, func(string, url.Values) (int, string) { return ok(`[]`) })
+	c := clientFor(f, token)
+	if _, err := c.GetUpdates(context.Background(), 0, time.Second); err != nil {
+		t.Fatalf("GetUpdates: %v", err)
+	}
+	if got := f.last().form.Get("limit"); got != "100" {
+		t.Errorf("getUpdates limit = %q, want 100 — the page must be bounded at the source "+
+			"so the read cap is arithmetic, not hope", got)
+	}
+}
+
+// --- implementation review, finding 3: a sub-second hold must not silently
+// become short polling ---------------------------------------------------------
+
+func TestSubSecondHoldRoundsUpToLongPolling(t *testing.T) {
+	const token = "123:secret"
+	f := newFakeTelegram(t, token, func(string, url.Values) (int, string) { return ok(`[]`) })
+	c := clientFor(f, token)
+	for _, d := range []time.Duration{900 * time.Millisecond, 0} {
+		if _, err := c.GetUpdates(context.Background(), 0, d); err != nil {
+			t.Fatalf("GetUpdates(%v): %v", d, err)
+		}
+		if got := f.last().form.Get("timeout"); got != "1" {
+			t.Errorf("hold %v sent timeout=%q, want 1 — timeout=0 is short polling, "+
+				"which hot-loops straight into the 429s the design took care over", d, got)
+		}
+	}
 }
 
 // --- design test 3: the thread-not-found description, and only it, is the

@@ -41,6 +41,21 @@ const DefaultCallTimeout = 15 * time.Second
 // to cross the network.
 const longPollMargin = 10 * time.Second
 
+// maxUpdatesPerPage bounds a getUpdates page AT THE SOURCE (Telegram's own
+// limit parameter), so responseLimit below is arithmetic rather than hope.
+// 100 is Telegram's documented maximum.
+const maxUpdatesPerPage = 100
+
+// responseLimit caps how much of a response body this client reads. The
+// derivation: a getUpdates page is at most maxUpdatesPerPage updates, each
+// message up to 4096 characters which multi-byte text makes ~12 KiB, so the
+// worst page is ~1.2 MiB plus envelope — 4 MiB is >3x headroom. Truncation
+// is DETECTED, never hidden: call() reads one byte past this and returns an
+// error naming OUR cap, because "undecodable response" would blame the
+// server for an answer we cut in half — and, on getUpdates, would retry the
+// same oversize page forever.
+const responseLimit = 4 << 20
+
 // Client talks to the Bot API. The zero value plus Token works; BaseURL and
 // HTTP default. Safe for concurrent use.
 type Client struct {
@@ -133,10 +148,18 @@ func isThreadNotFound(description string) bool {
 // floor is the hold plus a travel margin; a caller deadline, if present,
 // wins.
 func (c *Client) GetUpdates(ctx context.Context, offset int64, timeout time.Duration) ([]Update, error) {
+	// Long polling is measured in whole seconds, and this adapter never
+	// short-polls: a truncated-to-zero timeout would return immediately,
+	// spin the caller's loop, and run straight into the 429s the design
+	// took care over — so a sub-second (or zero) hold rounds UP to 1s.
 	seconds := int(timeout / time.Second)
+	if seconds < 1 {
+		seconds = 1
+	}
 	params := url.Values{}
 	params.Set("offset", strconv.FormatInt(offset, 10))
 	params.Set("timeout", strconv.Itoa(seconds))
+	params.Set("limit", strconv.Itoa(maxUpdatesPerPage))
 	ctx, cancel := c.withFloor(ctx, timeout+longPollMargin)
 	defer cancel()
 	var updates []Update
@@ -237,20 +260,31 @@ func (c *Client) call(ctx context.Context, method string, params url.Values, res
 		return fmt.Errorf("telegram: %s: %w", method, c.scrub(err))
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, responseLimit+1))
 	if err != nil {
 		return fmt.Errorf("telegram: %s: reading response: %w", method, c.scrub(err))
+	}
+	if len(body) > responseLimit {
+		// OUR cap, not a server fault — see responseLimit's derivation. Naming
+		// it makes the report actionable; "undecodable response" would not be.
+		return fmt.Errorf("telegram: %s: response exceeded this client's %d MiB read cap",
+			method, responseLimit>>20)
 	}
 	var env envelope
 	if err := json.Unmarshal(body, &env); err != nil {
 		return fmt.Errorf("telegram: %s: undecodable response (%d bytes, status %d)", method, len(body), resp.StatusCode)
 	}
 	if !env.OK {
-		return &APIError{
+		// Wrapped with %w so the error names WHICH call failed (a sendMessage
+		// 400 and a createForumTopic 400 are different operator problems)
+		// while errors.As(*APIError) and errors.Is(ErrThreadNotFound) both
+		// keep working — Is unwraps and then hits (*APIError).Is, which is
+		// D5's recreate trigger; a %v here would silently kill it.
+		return fmt.Errorf("telegram: %s: %w", method, &APIError{
 			Code:        env.ErrorCode,
 			Description: env.Description,
 			RetryAfter:  time.Duration(env.Parameters.RetryAfter) * time.Second,
-		}
+		})
 	}
 	if result != nil {
 		if err := json.Unmarshal(env.Result, result); err != nil {

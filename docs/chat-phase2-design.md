@@ -86,10 +86,11 @@ envelope (`ok`, `result`, `error_code`, `description`,
   treatment because callers branch on them:
   - `ErrThreadNotFound`: the D5 recreate trigger. Telegram reports a send
     into a deleted topic as a 400 whose description names the missing
-    thread; the detection is a description match, which is brittle, so it
-    lives in ONE function (`isThreadNotFound`) with its own test and a
-    comment naming the brittleness — when Telegram rewords, one match
-    breaks, visibly.
+    thread; the detection is a lowercase SUBSTRING match on Telegram's
+    phrase (a whole-string match would break on the "Bad Request: " prefix)
+    — brittle by nature, so it lives in ONE function (`isThreadNotFound`)
+    with its own test and a comment naming the brittleness: when Telegram
+    rewords, one match breaks, visibly.
   - **A 429 is reported upward, typed** — `*APIError` with `RetryAfter`
     set — and the CALLER waits, consistent with 2.3's no-retry rule: the
     caller holds the cursor/backoff state that makes waiting safe, and a
