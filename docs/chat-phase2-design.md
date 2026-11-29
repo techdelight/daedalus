@@ -261,6 +261,10 @@ UNREADABLE, so the rename-aside rule clears it before the write it was
 meant to obstruct. A decision justified by which misclassification a
 partial failure produces needs a test that can produce the partial failure.
 
+Beside the seams, `Topics` carries the tailer's `Info io.Writer`, for one
+fact: each failed registry persist writes one line naming the error (§3.4
+step 5 says why that line is the diagnosis).
+
 **Concurrency contract: single-goroutine, like the tailer's loop it serves.**
 `Topics` holds an in-memory map and rewrites a file on create; it is NOT
 safe for concurrent use, and says so where M1's `Client` says the opposite.
@@ -429,7 +433,16 @@ each is sent INTO the topic it describes, as its first message.
    notice is never owed again. "A persist failure is recoverable" means
    one thing everywhere; the only fatal persist is `Start`'s, where
    `started` is still false and nothing has been announced that the files
-   would contradict.
+   would contradict. Because the failure is otherwise invisible — every
+   send succeeds, every notice lands — each failed persist writes one line
+   to `Info` (the tailer's reporting path) naming the error. A permanently
+   sick disk otherwise presents, restart after restart, as recurring
+   registry loss: the hedged notices say what happened but point at the
+   wrong thing, and "the filesystem is read-only" is the one fact that
+   ends that investigation. The error channel keeps meaning one thing
+   (delivery); the diagnosis travels on Info, unlimited on purpose — a
+   create is rare, and a repeated line naming a read-only filesystem is
+   the opposite of noise.
 
 ### 3.5 Testing (TDD, red first)
 
@@ -500,6 +513,10 @@ Scripted `Sender` (records calls, programmable failures), real temp files:
    unreadable FILE (no cursor → fresh-with-debris, cold-start
    announcement) are renamed aside and classified by the cursor, same as
    corrupt JSON — never a refusal. Both keep the evidence.
+11. A failed persist writes exactly one `Info` line naming the error;
+   healthy persists (including the dirty retry that heals) write nothing
+   — the line that turns a recurring "registry loss" into "the
+   filesystem is read-only".
 
 ## 4. M3 — the live notifier (sketch; designed in its own PR)
 

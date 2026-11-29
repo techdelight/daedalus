@@ -8,6 +8,7 @@ package chat
 // and the notices verbatim. The scripted Sender keeps everything HTTP-free.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -671,5 +672,40 @@ func TestSend_NoticeSurvivesFailedPersist_HandDeletion(t *testing.T) {
 	}
 	if got := s2.sends[len(s2.sends)-1].threadID; got != 2 {
 		t.Errorf("post-restart delivery went to thread %d, want the healed 2", got)
+	}
+}
+
+// --- §3.5 test 11: a failed persist is diagnosable, not silent -----------------
+
+func TestFailedPersist_WritesOneInfoLine(t *testing.T) {
+	dir := t.TempDir()
+	s := &scriptedSender{}
+	tp := newTopics(t, dir, s)
+	var info bytes.Buffer
+	tp.Info = &info
+	mustStart(t, tp)
+	if info.Len() != 0 {
+		t.Fatalf("a healthy start wrote %q to Info, want silence", info.String())
+	}
+
+	tp.persistRegistry = func([]byte) error { return errors.New("read-only file system") }
+	if err := tp.Send(context.Background(), "payments", "x"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	got := info.String()
+	if !strings.Contains(got, "read-only file system") || !strings.Contains(got, "registry") {
+		t.Errorf("info = %q, want a line naming the registry and the error — the fact that ends the investigation", got)
+	}
+	failedLines := strings.Count(got, "\n")
+	if failedLines != 1 {
+		t.Errorf("one failed persist wrote %d lines, want exactly 1", failedLines)
+	}
+
+	tp.persistRegistry = nil // the disk heals; the dirty retry runs on the next Send
+	if err := tp.Send(context.Background(), "payments", "y"); err != nil {
+		t.Fatalf("Send after heal: %v", err)
+	}
+	if n := strings.Count(info.String(), "\n"); n != failedLines {
+		t.Errorf("a healthy persist wrote to Info (%d lines, want %d)", n, failedLines)
 	}
 }

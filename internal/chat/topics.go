@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -70,6 +71,12 @@ type Topics struct {
 	// closure over the control client reusing the tailer's exported galloping
 	// search, so there is exactly ONE implementation of the initial value.
 	LatestSeq func(ctx context.Context) (int64, error)
+	// Info is the tailer's reporting path, carried here for one fact: each
+	// failed registry persist writes one line naming the error (§3.4 step 5).
+	// Delivery succeeds and the notices land either way, so without this
+	// line a permanently sick disk is invisible until restarts start reading
+	// as recurring registry loss. nil discards; live wiring sets it.
+	Info io.Writer
 
 	// persistRegistry exists for exactly one reason: it is the only reliable
 	// way to test the birth ORDERING (design test 5e) — every filesystem
@@ -267,6 +274,9 @@ func firstFreeCorruptName(path string) string {
 func (t *Topics) persist() error {
 	err := t.writeRegistry()
 	t.dirty = err != nil
+	if err != nil && t.Info != nil {
+		fmt.Fprintf(t.Info, "chat: persisting the topic registry: %v (will retry on the next send)\n", err)
+	}
 	return err
 }
 
