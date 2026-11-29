@@ -541,9 +541,10 @@ pieces in `internal/chat`, each one seam wide, plus the command wiring.
   project's topic via `Topics.Send`, a row with no project (queue-scoped)
   to General (R5.1).
 - **The digest** — at startup, the backlog between the cursor and the
-  log's head collapses into ONE General message counting notify-rows per
-  project (R1.2: no silent loss, no flood). Backlog events are counted,
-  never individually delivered, and create no topics.
+  log's head collapses into ONE General message: notify-row counts per
+  project (R1.2: no silent loss, no flood) plus the tasks still waiting
+  on a decision, named (§4.2). Backlog events are counted, never
+  individually delivered, and create no topics.
 - **The drainer** — the Phase 2 slice of R4.1/R4.4: a `GetUpdates` long
   poll that ACKNOWLEDGES every update and answers none. A non-allowlisted
   sender earns one log line naming the allowlist (the drill's step 11
@@ -596,6 +597,22 @@ nothing else. Loop, cursor posture, pageSize, Info: untouched.
   failed digest matches Start's announce failures: the operator is
   watching a process that just refused to start, which is the cheapest
   possible time to learn Telegram is unreachable.
+- **The digest restates outstanding decisions, not just volume.**
+  Collapsing EVENTS is the no-flood rule; the operator's question is
+  STATE — seven backlog events may be six settled transitions and one
+  live decision, and a count cannot tell them apart. The same scan that
+  counts also keeps the last to-state per task, and every task whose
+  FINAL backlog state is still a waiting one (`approval_required`,
+  `input_required`) is named on one extra line (§4.3), present only when
+  non-empty. Without it the digest loses the one moment R1.1 calls the
+  point of the feature: an approval that went pending during a
+  disconnection would never be individually notified anywhere in Phase 2
+  — the cursor is past it, re-notification does not exist, `/approvals`
+  is Phase 3 — buried behind a number that reads as a receipt. Still one
+  message; the line is bounded by what is outstanding, not by backlog
+  size. Final-state-per-task is honest by construction: every transition
+  writes an event, so a task that settled during the disconnection
+  settles inside the same scan.
 - **An empty backlog sends nothing.** A fresh cursor is born at the
   latest seq (D4), so a first start has no backlog by construction and
   the digest is silent — no "caught up: 0" noise on every boot.
@@ -604,9 +621,17 @@ nothing else. Loop, cursor posture, pageSize, Info: untouched.
   redelivers forever and would turn one stray message into a log loop.
   Transport errors back off on M1's zero-value `Backoff` policy; a 429
   waits its stated `RetryAfter` (the adapter reports, the caller waits —
-  §2.2's division). The drainer holds no state worth persisting: Phase 2
-  reads nothing from updates, so losing the offset across a restart at
-  worst re-logs a line.
+  §2.2's division). The drainer holds no state worth persisting — but a
+  forgotten offset is NOT "one line": Telegram holds unconfirmed updates
+  for up to 24 hours, and the bot is a group admin (D5), exempt from
+  privacy mode, receiving EVERY group message — so a cold `getUpdates`
+  would replay a day of chatter as a day of refusal lines on every
+  restart of what is, after all, a laptop process. Startup therefore
+  opens with `GetUpdates(offset: -1)` — Telegram's documented
+  discard-the-backlog call — using the returned row for its update id
+  only, processing nothing from before the start. The offset still is
+  not persisted; what a restart loses is only what arrived in the gap,
+  which Phase 2 was going to ignore anyway.
 
 ### 4.3 The words, verbatim
 
@@ -650,9 +675,12 @@ The digest (one message, General, counts are notify-rows only):
 
 ```
 while disconnected: <N> notification(s) — <project> <n>, <project> <n>[, queue <n>]
+still waiting: <task id> (<state>), <task id> (<state>)
 ```
 
-projects in first-seen order, `queue` last for rows with no project. The
+projects in first-seen order, `queue` last for rows with no project; the
+second line only when at least one task's FINAL backlog state is
+`approval_required` or `input_required`, task ids in first-seen order. The
 drainer's refusal line (Info, not Telegram — the drill asserts the LINE):
 
 ```
@@ -677,7 +705,11 @@ HTTP server only in the drill script.
 4. The digest: a backlog spanning two projects and a queue row collapses
    to ONE General message matching §4.3 with per-project counts in
    first-seen order; no per-event sends, no topics created; the cursor
-   lands at the backlog's end. An empty backlog sends nothing.
+   lands at the backlog's end. An empty backlog sends nothing. The
+   still-waiting line from the state side: a task whose final backlog
+   state is `approval_required` is named; a task that settled inside the
+   same backlog (`approval_required` then `verified`) is NOT; a backlog
+   with nothing outstanding has no second line.
 5. Digest ordering from the failure side: a failing digest send fails
    startup with the cursor UNMOVED — the next start re-digests; nothing
    was lost, merely repeated (at-least-once, stated).
@@ -693,7 +725,9 @@ HTTP server only in the drill script.
    no send; an allowlisted ordinary-text update earns silence and no
    send; the offset advances past BOTH; a scripted 429 is waited out and
    the poll resumes. The drainer never calls the Sender at all (asserted:
-   zero sends).
+   zero sends). Startup discards Telegram's held backlog: with several
+   scripted pre-start updates, the first call carries offset -1 and
+   nothing from before the start is logged.
 9. Wiring refusals: missing config keys fail `daedalus chat` with §3.1's
    one error naming all three; `--dry-run` still runs WITHOUT any of the
    three keys present (Phase 1's mode must not acquire Phase 2's
