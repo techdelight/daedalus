@@ -279,7 +279,12 @@ and then classifies as ABSENT. The counter is what makes "evidence, never
 deleted" TRUE on the second corruption: a fixed name would overwrite the
 first artefact exactly when an operator most wants both, and the first is
 the more valuable one — written by whatever went wrong originally, where
-the second may be downstream of it; what that absence
+the second may be downstream of it. Unreadable means UNREADABLE: a failed
+read (permission denied, a directory at the path — a root-owned file after
+a container rebuild reaches it) takes the same rename-aside path as a
+failed parse, because refusing on either is the outage this rule exists to
+forbid; the only refusal left is a failed RENAME, at which point nothing
+can proceed and the error is the honest answer. What the absence
 MEANS depends on the cursor, which is why the rename cannot skip the table:
 
 | registry | cursor | meaning | action |
@@ -405,6 +410,18 @@ each is sent INTO the topic it describes, as its first message.
    send-side retry budget) is a Phase 3+ decision, recorded here so the
    drill reading "a notification was lost" knows it found a documented
    limit, not a bug.
+5. A failed registry persist — in create or recreate — surfaces as that
+   send's error but leaves the id in memory and marks the registry DIRTY;
+   the next `Send` retries the persist first, best-effort, so the file
+   converges the moment the disk heals. Keeping the entry is deliberate:
+   delivery keeps working, and rolling back would create a duplicate topic
+   on every send while the disk is sick. The retry is what makes keeping it
+   safe — without one, a single transient write error leaves the id
+   unpersisted for the life of the process, and the next restart creates a
+   duplicate topic SILENTLY (bornInLoss false, so no notice), the exact
+   outcome D5 exists to prevent, deferred far from its cause. The retry's
+   own failure does not block the send — the original failure already told
+   the operator, and dirty stays set.
 
 ### 3.5 Testing (TDD, red first)
 
@@ -457,6 +474,16 @@ Scripted `Sender` (records calls, programmable failures), real temp files:
 7. Config: all three keys read; any missing → one error naming all three.
 8. Notices match §3.3 verbatim (a table test over the strings — the words
    are the design).
+9. A failed persist heals: fail `persistRegistry` on the first send to a
+   project (the error surfaces), restore it, send again — the second send
+   delivers without re-creating, and a RESTART over the same files finds
+   the entry on disk and creates no duplicate. The test that pins §3.4
+   step 5 from the failure side.
+10. Unreadable ≠ malformed: a DIRECTORY at the registry path (cursor
+   present → loss-mode, per-topic notices, no announcement) and an
+   unreadable FILE (no cursor → fresh-with-debris, cold-start
+   announcement) are renamed aside and classified by the cursor, same as
+   corrupt JSON — never a refusal. Both keep the evidence.
 
 ## 4. M3 — the live notifier (sketch; designed in its own PR)
 

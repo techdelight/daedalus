@@ -494,3 +494,98 @@ func TestNotices_MatchTheDesignVerbatim(t *testing.T) {
 		}
 	}
 }
+
+// --- §3.5 test 9: a failed persist heals on the next Send ----------------------
+
+func TestSend_FailedPersistHealsOnNextSend(t *testing.T) {
+	dir := t.TempDir()
+	s := &scriptedSender{}
+	tp := newTopics(t, dir, s)
+	mustStart(t, tp)
+
+	tp.persistRegistry = func([]byte) error { return errors.New("disk full") }
+	if err := tp.Send(context.Background(), "payments", "first"); err == nil {
+		t.Fatal("the failing persist must surface on the send that hit it")
+	}
+
+	tp.persistRegistry = nil // the disk heals
+	if err := tp.Send(context.Background(), "payments", "second"); err != nil {
+		t.Fatalf("Send after the disk healed: %v", err)
+	}
+	last := s.sends[len(s.sends)-1]
+	if last.text != "second" || last.threadID != 1 {
+		t.Errorf("delivery = %+v, want second into thread 1 (no re-create)", last)
+	}
+	if len(s.created) != 1 {
+		t.Errorf("created %d topics, want 1 — the in-memory entry must survive the failed persist", len(s.created))
+	}
+
+	// The entry reached disk: a restart must NOT create a duplicate topic.
+	s2 := &scriptedSender{nextThread: 50}
+	tp2 := newTopics(t, dir, s2)
+	mustStart(t, tp2)
+	if err := tp2.Send(context.Background(), "payments", "after restart"); err != nil {
+		t.Fatalf("Send after restart: %v", err)
+	}
+	if len(s2.created) != 0 {
+		t.Errorf("restart re-created the topic — the failed persist was never retried, the silent-duplicate bug")
+	}
+	if got := s2.sends[len(s2.sends)-1].threadID; got != 1 {
+		t.Errorf("post-restart delivery went to thread %d, want the healed 1", got)
+	}
+}
+
+// --- §3.5 test 10: unreadable means unreadable, never a refusal ----------------
+
+func TestUnreadableRegistry_RenamedAsideNeverARefusal(t *testing.T) {
+	t.Run("a directory at the path, cursor present: loss-mode", func(t *testing.T) {
+		dir := t.TempDir()
+		regPath := filepath.Join(dir, "registry.json")
+		if err := os.MkdirAll(regPath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeCursorFile(filepath.Join(dir, "cursor"), 7); err != nil {
+			t.Fatal(err)
+		}
+		s := &scriptedSender{}
+		tp := newTopics(t, dir, s)
+		mustStart(t, tp) // a refusal here is the outage the design forbids
+		if _, err := os.Stat(regPath + ".corrupt"); err != nil {
+			t.Errorf("the unreadable registry was not kept as evidence: %v", err)
+		}
+		if got := generalTexts(s); len(got) != 0 {
+			t.Errorf("registry loss announced %q in General, want per-topic notices only", got)
+		}
+		if err := tp.Send(context.Background(), "payments", "x"); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+		if first := s.sends[len(s.sends)-2]; first.text != NoticeLossMode {
+			t.Errorf("topic opened with %q, want the loss-mode notice — the cursor decides the meaning", first.text)
+		}
+	})
+	t.Run("an unreadable file, no cursor: fresh with debris", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root reads mode-000 files")
+		}
+		dir := t.TempDir()
+		regPath := filepath.Join(dir, "registry.json")
+		if err := os.WriteFile(regPath, []byte(`{"topics":{"payments":1}}`), 0o000); err != nil {
+			t.Fatal(err)
+		}
+		s := &scriptedSender{}
+		tp := newTopics(t, dir, s)
+		mustStart(t, tp)
+		if _, err := os.Stat(regPath + ".corrupt"); err != nil {
+			t.Errorf("the unreadable registry was not kept as evidence: %v", err)
+		}
+		if got := generalTexts(s); len(got) != 1 || got[0] != NoticeColdStart {
+			t.Errorf("general sends = %q, want exactly the cold-start notice (no cursor, no loss)", got)
+		}
+		if err := tp.Send(context.Background(), "payments", "x"); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+		if first := s.sends[len(s.sends)-2]; first.text == NoticeLossMode {
+			t.Error("fresh-with-debris opened a topic with the loss-mode notice — loss needs the cursor")
+		}
+	})
+}

@@ -82,6 +82,12 @@ type Topics struct {
 	topics     map[string]int64
 	bornInLoss bool
 	started    bool
+	// dirty: the registry on disk is behind memory (a persist failed). The
+	// in-memory entry stays — delivery keeps working — and the next Send
+	// retries the write, so the file converges the moment the disk heals;
+	// without the retry, one transient write error means a silent duplicate
+	// topic on the next restart (design §3.4).
+	dirty bool
 }
 
 // Start reads the registry×cursor pair as one snapshot, classifies it per
@@ -138,6 +144,11 @@ func (t *Topics) Start(ctx context.Context) error {
 func (t *Topics) Send(ctx context.Context, project, text string) error {
 	if !t.started {
 		return errors.New("chat: Topics.Send before Start — Start classifies the registry×cursor pair and must run first")
+	}
+	if t.dirty {
+		// Best-effort heal: the failure already surfaced on the send that hit
+		// it, and this retry's own failure must not block a deliverable send.
+		_ = t.persist()
 	}
 	threadID, known := t.topics[project]
 	if !known {
@@ -219,21 +230,24 @@ func (t *Topics) loadRegistry() (registryFile, bool, error) {
 	if os.IsNotExist(err) {
 		return registryFile{}, false, nil
 	}
-	if err != nil {
-		return registryFile{}, false, fmt.Errorf("chat: reading registry %s: %w", t.RegistryPath, err)
-	}
-	var reg registryFile
-	if jerr := json.Unmarshal(raw, &reg); jerr != nil {
-		aside := firstFreeCorruptName(t.RegistryPath)
-		if rerr := os.Rename(t.RegistryPath, aside); rerr != nil {
-			return registryFile{}, false, fmt.Errorf("chat: setting the unreadable registry aside: %w", rerr)
+	if err == nil {
+		var reg registryFile
+		if jerr := json.Unmarshal(raw, &reg); jerr == nil {
+			if reg.TopicsMap == nil {
+				reg.TopicsMap = map[string]int64{}
+			}
+			return reg, true, nil
 		}
-		return registryFile{}, false, nil
 	}
-	if reg.TopicsMap == nil {
-		reg.TopicsMap = map[string]int64{}
+	// Unreadable means unreadable: a failed READ (permission denied, a
+	// directory at the path) takes the same path as a failed parse —
+	// refusing here is the outage the design forbids. The only refusal left
+	// is a failed rename, at which point nothing can proceed.
+	aside := firstFreeCorruptName(t.RegistryPath)
+	if rerr := os.Rename(t.RegistryPath, aside); rerr != nil {
+		return registryFile{}, false, fmt.Errorf("chat: setting the unreadable registry aside: %w", rerr)
 	}
-	return reg, true, nil
+	return registryFile{}, false, nil
 }
 
 // firstFreeCorruptName returns path+".corrupt", then ".corrupt.1", … — the
@@ -249,8 +263,14 @@ func firstFreeCorruptName(path string) string {
 }
 
 // persist writes the registry atomically (temp + rename), through the test
-// seam when one is set.
+// seam when one is set, and tracks dirtiness for Send's heal-forward retry.
 func (t *Topics) persist() error {
+	err := t.writeRegistry()
+	t.dirty = err != nil
+	return err
+}
+
+func (t *Topics) writeRegistry() error {
 	data, err := json.Marshal(registryFile{BornInLoss: t.bornInLoss, TopicsMap: t.mapOrEmpty()})
 	if err != nil {
 		return err
