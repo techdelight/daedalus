@@ -612,19 +612,33 @@ nothing else. Loop, cursor posture, pageSize, Info: untouched.
   pending, was never announced, and a derived line keeps it invisible
   for the rest of Phase 2. The read also works when the backlog is empty
   by construction (the restart after a cursor loss — exactly when
-  restating open decisions matters most). So the line rides ANY startup
-  where something is pending, backlog or not: counts appear only when
-  events were missed, the still-waiting line whenever a decision is
-  open, the message sends when either is non-empty, and a quiet board
-  with nothing pending still boots silently. A failed `PendingApprovals`
-  read is fatal at startup, same as a failed digest send and for the
-  same reason. Scope clause: the operation is approval-specific; today
+  restating open decisions matters most). The line fires exactly when
+  this start cannot PROVE the operator saw everything: a non-empty
+  backlog, or a cursor BORN this start (cold start, cursor loss — an
+  unknown gap either way; the wiring knows, by looking for the cursor
+  before `Start` runs). An ordinary restart — cursor present, empty
+  backlog — is proven continuity and stays silent however many decisions
+  are open, which keeps the anti-noise promise below: a week-old pending
+  approval was announced when it happened and does not repeat on every
+  restart; catch-up is what the line is for. When the line cannot fire,
+  the read is not performed at all. Counts appear only when events were
+  missed; the message sends when at least one line exists. A failed
+  `PendingApprovals` read DEGRADES, never refuses: the counts still
+  deliver, with §4.3's placeholder on the still-waiting line — the
+  renderer's posture (a daemon hiccup must not eat the digest), not the
+  digest-send's fatal one, whose reason is Telegram being down, without
+  which this process has no job at all. Scope clause: the operation is
+  approval-specific; today
   that equals the waiting set, because `input_required` has no emitter
   (inventory, "missing moments") — the day one lands, the line needs its
   own read for that state or the derivation back.
-- **An empty backlog sends nothing.** A fresh cursor is born at the
-  latest seq (D4), so a first start has no backlog by construction and
-  the digest is silent — no "caught up: 0" noise on every boot.
+- **An empty backlog on a proven-continuity boot sends nothing.** A
+  fresh cursor is born at the latest seq (D4), so a first start has no
+  backlog by construction — but a BORN cursor is an unknown gap, so
+  cold-start and cursor-loss boots may still carry the still-waiting
+  line (above). The silence promise is for the ordinary restart, where
+  the cursor's presence and the empty backlog prove nothing was missed —
+  no "caught up: 0" noise on every boot.
 - **The drainer acknowledges everything, always.** The offset advances
   past every update — allowlisted or not — because an un-acked update
   redelivers forever and would turn one stray message into a log loop.
@@ -693,9 +707,16 @@ still waiting: <task id>, <task id>
 ```
 
 projects in first-seen order, `queue` last for rows with no project; the
-first line only when the backlog is non-empty, the second only when
-`PendingApprovals()` returns tasks (in the read's order), the message only
-when at least one line exists. The
+first line only when the backlog is non-empty, the second only when the
+line may fire (§4.2's continuity rule) and `PendingApprovals()` returns
+tasks (in the read's order), the message only when at least one line
+exists. When the read fails, the second line is instead:
+
+```
+still waiting: (unavailable — the control plane did not answer; open the Ledger)
+```
+
+— the objective placeholder's shape, for the renderer's reason. The
 drainer's refusal line (Info, not Telegram — the drill asserts the LINE):
 
 ```
@@ -724,10 +745,14 @@ HTTP server only in the drill script.
    answer, not the scan's: a pending task with NO backlog rows (pending
    from before the cursor — the derivation's blind spot) IS named; a
    task that settled inside the backlog (`approval_required` then
-   `verified`, absent from the read) is NOT. Empty backlog + non-empty
-   pending → the message is the still-waiting line alone; both empty →
-   nothing is sent. A failed `PendingApprovals` read fails startup with
-   the cursor unmoved.
+   `verified`, absent from the read) is NOT. The continuity rule from
+   both sides: a GAP boot (no cursor before Start — cold start or cursor
+   loss) with an empty backlog and open approvals → the still-waiting
+   line alone; an ORDINARY restart (cursor present, empty backlog) with
+   the same open approvals → no message and the read is NEVER CALLED
+   (the anti-noise promise, pinned as zero calls); everything empty →
+   nothing. A failed read degrades: the counts still deliver with §4.3's
+   placeholder line and startup proceeds.
 5. Digest ordering from the failure side: a failing digest send fails
    startup with the cursor UNMOVED — the next start re-digests; nothing
    was lost, merely repeated (at-least-once, stated).
