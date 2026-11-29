@@ -504,8 +504,11 @@ func TestSend_FailedPersistHealsOnNextSend(t *testing.T) {
 	mustStart(t, tp)
 
 	tp.persistRegistry = func([]byte) error { return errors.New("disk full") }
-	if err := tp.Send(context.Background(), "payments", "first"); err == nil {
-		t.Fatal("the failing persist must surface on the send that hit it")
+	if err := tp.Send(context.Background(), "payments", "first"); err != nil {
+		t.Fatalf("a failing persist must not block delivery — the topic exists on Telegram: %v", err)
+	}
+	if last := s.sends[len(s.sends)-1]; last.text != "first" || last.threadID != 1 {
+		t.Errorf("delivery = %+v, want first into thread 1", last)
 	}
 
 	tp.persistRegistry = nil // the disk heals
@@ -588,4 +591,85 @@ func TestUnreadableRegistry_RenamedAsideNeverARefusal(t *testing.T) {
 			t.Error("fresh-with-debris opened a topic with the loss-mode notice — loss needs the cursor")
 		}
 	})
+}
+
+// --- §3.5 tests 9b/9c: the notices survive a failed persist --------------------
+
+func TestSend_NoticeSurvivesFailedPersist_LossMode(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeCursorFile(filepath.Join(dir, "cursor"), 7); err != nil {
+		t.Fatal(err)
+	}
+	s := &scriptedSender{}
+	tp := newTopics(t, dir, s)
+	mustStart(t, tp) // registry absent, cursor present: loss-mode
+
+	tp.persistRegistry = func([]byte) error { return errors.New("disk full") }
+	if err := tp.Send(context.Background(), "payments", "first event"); err != nil {
+		t.Fatalf("Send during a sick disk must still deliver: %v", err)
+	}
+	n := len(s.sends)
+	if s.sends[n-2].text != NoticeLossMode || s.sends[n-2].threadID != 1 {
+		t.Errorf("topic's first message = %+v, want the loss-mode notice into thread 1 — the notice is about Telegram's state, not the file's", s.sends[n-2])
+	}
+	if s.sends[n-1].text != "first event" || s.sends[n-1].threadID != 1 {
+		t.Errorf("delivery = %+v, want the event after the notice", s.sends[n-1])
+	}
+
+	tp.persistRegistry = nil // the disk heals; the next Send converges the file
+	if err := tp.Send(context.Background(), "payments", "second event"); err != nil {
+		t.Fatalf("Send after the disk healed: %v", err)
+	}
+	s2 := &scriptedSender{nextThread: 50}
+	tp2 := newTopics(t, dir, s2)
+	mustStart(t, tp2)
+	if err := tp2.Send(context.Background(), "payments", "after restart"); err != nil {
+		t.Fatalf("Send after restart: %v", err)
+	}
+	if len(s2.created) != 0 {
+		t.Errorf("restart re-created the topic — the dirty retry did not heal the file")
+	}
+}
+
+func TestSend_NoticeSurvivesFailedPersist_HandDeletion(t *testing.T) {
+	dir := t.TempDir()
+	s := &scriptedSender{}
+	tp := newTopics(t, dir, s)
+	mustStart(t, tp)
+	if err := tp.Send(context.Background(), "payments", "first"); err != nil {
+		t.Fatalf("seed send: %v", err)
+	}
+
+	s.sendErrs = []error{threadNotFound()}
+	tp.persistRegistry = func([]byte) error { return errors.New("disk full") }
+	if err := tp.Send(context.Background(), "payments", "second"); err != nil {
+		t.Fatalf("recreate during a sick disk must still deliver: %v", err)
+	}
+	if len(s.created) != 2 {
+		t.Fatalf("created %d topics, want 2 (the recreate)", len(s.created))
+	}
+	n := len(s.sends)
+	if s.sends[n-2].text != NoticeHandDeleted || s.sends[n-2].threadID != 2 {
+		t.Errorf("new topic's first message = %+v, want the hand-deletion notice into thread 2", s.sends[n-2])
+	}
+	if s.sends[n-1].text != "second" || s.sends[n-1].threadID != 2 {
+		t.Errorf("delivery = %+v, want the retried text into thread 2", s.sends[n-1])
+	}
+
+	tp.persistRegistry = nil
+	if err := tp.Send(context.Background(), "payments", "third"); err != nil {
+		t.Fatalf("Send after the disk healed: %v", err)
+	}
+	s2 := &scriptedSender{nextThread: 50}
+	tp2 := newTopics(t, dir, s2)
+	mustStart(t, tp2)
+	if err := tp2.Send(context.Background(), "payments", "after restart"); err != nil {
+		t.Fatalf("Send after restart: %v", err)
+	}
+	if len(s2.created) != 0 {
+		t.Errorf("restart re-created the topic — the recreated id never reached disk")
+	}
+	if got := s2.sends[len(s2.sends)-1].threadID; got != 2 {
+		t.Errorf("post-restart delivery went to thread %d, want the healed 2", got)
+	}
 }

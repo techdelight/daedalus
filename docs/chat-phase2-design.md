@@ -410,18 +410,26 @@ each is sent INTO the topic it describes, as its first message.
    send-side retry budget) is a Phase 3+ decision, recorded here so the
    drill reading "a notification was lost" knows it found a documented
    limit, not a bug.
-5. A failed registry persist — in create or recreate — surfaces as that
-   send's error but leaves the id in memory and marks the registry DIRTY;
-   the next `Send` retries the persist first, best-effort, so the file
-   converges the moment the disk heals. Keeping the entry is deliberate:
-   delivery keeps working, and rolling back would create a duplicate topic
-   on every send while the disk is sick. The retry is what makes keeping it
-   safe — without one, a single transient write error leaves the id
-   unpersisted for the life of the process, and the next restart creates a
-   duplicate topic SILENTLY (bornInLoss false, so no notice), the exact
-   outcome D5 exists to prevent, deferred far from its cause. The retry's
-   own failure does not block the send — the original failure already told
-   the operator, and dirty stays set.
+5. A failed registry persist — in create or recreate — does NOT cancel
+   what follows: the create has already succeeded at the thing that
+   matters (the topic exists on Telegram), and the notice it owes
+   describes Telegram's state, not the file's, so the failure falls
+   through — the id stays in memory, the registry is marked DIRTY, and
+   the notice and the delivery proceed. The next `Send` retries the
+   persist first, best-effort, so the file converges the moment the disk
+   heals. Keeping the entry is deliberate: delivery keeps working, and
+   rolling back would create a duplicate topic on every send while the
+   disk is sick. The retry is what makes keeping it safe — without one, a
+   single transient write error leaves the id unpersisted for the life of
+   the process, and the next restart creates a duplicate topic SILENTLY
+   (bornInLoss false, so no notice), the exact outcome D5 exists to
+   prevent, deferred far from its cause. Aborting on the failure is no
+   better: it loses the notice instead — the map already knows the topic,
+   so the create is never run again and the hedged or hand-deletion
+   notice is never owed again. "A persist failure is recoverable" means
+   one thing everywhere; the only fatal persist is `Start`'s, where
+   `started` is still false and nothing has been announced that the files
+   would contradict.
 
 ### 3.5 Testing (TDD, red first)
 
@@ -475,10 +483,18 @@ Scripted `Sender` (records calls, programmable failures), real temp files:
 8. Notices match §3.3 verbatim (a table test over the strings — the words
    are the design).
 9. A failed persist heals: fail `persistRegistry` on the first send to a
-   project (the error surfaces), restore it, send again — the second send
-   delivers without re-creating, and a RESTART over the same files finds
-   the entry on disk and creates no duplicate. The test that pins §3.4
-   step 5 from the failure side.
+   project (the send still delivers — the failure only marks dirty),
+   restore it, send again — the second send delivers without re-creating,
+   and a RESTART over the same files finds the entry on disk and creates
+   no duplicate. The test that pins §3.4 step 5 from the failure side.
+9b. The loss-mode notice survives a failed persist: in loss-mode, fail
+   `persistRegistry` on a project's first send — the topic still opens
+   with the hedged notice, the event still delivers, and the file heals
+   on the next send.
+9c. The hand-deletion notice survives a failed persist: fail
+   `persistRegistry` on an `ErrThreadNotFound` recreate — the new topic
+   still opens with the history-was-deleted notice, the retried send
+   still delivers, and a restart finds the recreated id on disk.
 10. Unreadable ≠ malformed: a DIRECTORY at the registry path (cursor
    present → loss-mode, per-topic notices, no announcement) and an
    unreadable FILE (no cursor → fresh-with-debris, cold-start

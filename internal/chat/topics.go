@@ -168,9 +168,7 @@ func (t *Topics) Send(ctx context.Context, project, text string) error {
 			return cerr
 		}
 		t.topics[project] = newID
-		if perr := t.persist(); perr != nil {
-			return perr
-		}
+		_ = t.persist() // records dirty; the notice and the retry still land (§3.4 step 5)
 		if _, nerr := t.Sender.SendMessage(ctx, t.Group, newID, NoticeHandDeleted); nerr != nil {
 			return nerr
 		}
@@ -197,9 +195,11 @@ func (t *Topics) createTopic(ctx context.Context, project string) (int64, error)
 		return 0, err
 	}
 	t.topics[project] = threadID
-	if err := t.persist(); err != nil {
-		return 0, err
-	}
+	// A write failure must not cancel what follows: the create has already
+	// succeeded where it matters (the topic exists on Telegram), and the
+	// notice it owes describes Telegram's state, not the file's. persist has
+	// recorded dirty; the next Send retries the file (§3.4 step 5).
+	_ = t.persist()
 	if t.bornInLoss {
 		if _, err := t.Sender.SendMessage(ctx, t.Group, threadID, NoticeLossMode); err != nil {
 			return 0, err
