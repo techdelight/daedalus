@@ -1,8 +1,8 @@
 # Chat interface — Phase 2 design
 
 **Status:** M1 shipped (PR #2: three design rounds, two implementation
-rounds); M2 design approved (PR #3, six rounds) and implemented, in
-implementation review; M3 sketched, designed when its PR opens.
+rounds); M2 shipped (PR #3: six design rounds, three implementation
+rounds); M3 designed, awaiting design review (PR #4).
 **Date:** 2026-11-28
 **Governing documents:**
 [`chat-interface-requirements.md`](chat-interface-requirements.md) (approved),
@@ -518,19 +518,210 @@ Scripted `Sender` (records calls, programmable failures), real temp files:
    — the line that turns a recurring "registry loss" into "the
    filesystem is read-only".
 
-## 4. M3 — the live notifier (sketch; designed in its own PR)
+## 4. M3 — the live notifier
 
-The renderer (R1.3 fields from R4.6's allowlist — task id, project,
-objective, state, the ask; project travels as the TOPIC, not text), the
-R5.1 router over M2's registry, the per-project reconnect digest into
-General, `daedalus chat` live mode beside `--dry-run`, update-draining that
-logs non-allowlisted senders and answers nothing, and the Phase 2 exit
-drill: steps that need no phone scripted against the fake server — which
-exercises request-building and the registry, NOT Telegram's real behaviour
-on deleted topics and General, and says so — and the live steps as an
-operator CHECKLIST in the acceptance list's `- [ ]` form. The sprint closes
-on the TICKED boxes, not the written page: a drill made
-one-assertion-per-step so a skipped step cannot read as green must not be
-closable by a document, which would be eleven skipped steps reading as
-green in a new costume. The checklist needs a real bot token and forum
-supergroup, which only the operator holds.
+### 4.1 What it is
+
+The milestone that makes `daedalus chat` (bare, no flag) a live bot: four
+pieces in `internal/chat`, each one seam wide, plus the command wiring.
+
+- **The renderer** — `RenderEvent(g control.GlobalEvent, look TaskLookup)
+  string`: the R1.3 message built from NAMED fields only (R4.6): task id,
+  objective, state, the ask. The project is deliberately NOT in the text —
+  it travels as the topic (R5.1); a test pins its absence. `TaskLookup
+  func(id string) (control.StatusView, error)` exists because the D4 row
+  does not carry the objective and R1.3 requires it: one `TaskStatus` read
+  per notify-row on the human socket — a read asked for by name, which is
+  R4.6's posture, at a rate bounded by human-moment events. A failed
+  lookup renders a stated placeholder and still notifies (§4.2).
+- **The notifier** — `Notifier{Topics, Lookup, Info}`: the live
+  replacement for the tailer's `Out` (§1's invariant: Phase 2 replaces
+  `Out`, not the loop). `Deliver(ctx, g)`: ignore-verdict rows do nothing;
+  notify rows render and route — `g.Project != ""` into the owning
+  project's topic via `Topics.Send`, a row with no project (queue-scoped)
+  to General (R5.1).
+- **The digest** — at startup, the backlog between the cursor and the
+  log's head collapses into ONE General message counting notify-rows per
+  project (R1.2: no silent loss, no flood). Backlog events are counted,
+  never individually delivered, and create no topics.
+- **The drainer** — the Phase 2 slice of R4.1/R4.4: a `GetUpdates` long
+  poll that ACKNOWLEDGES every update and answers none. A non-allowlisted
+  sender earns one log line naming the allowlist (the drill's step 11
+  asserts the line); an allowlisted sender's ordinary text earns silence
+  (R4.4 — commands are Phase 3). The drainer sends nothing and touches no
+  registry.
+
+The tailer gains one field: `Deliver func(g control.GlobalEvent)` — nil
+means `printRow` (dry-run unchanged); set, it replaces the print and
+nothing else. Loop, cursor posture, pageSize, Info: untouched.
+
+### 4.2 Decisions
+
+- **Bare `daedalus chat` is live mode.** Phase 1 refused it loudly for
+  exactly this moment — the refusal text promised the messenger here.
+  `--dry-run` keeps its Phase 1 behaviour byte for byte; `--cursor` and
+  `--poll` apply to both modes.
+- **The registry lives beside the cursor IN USE** —
+  `filepath.Join(filepath.Dir(cursor), "registry.json")`, derived from the
+  `--cursor` flag rather than fixed at the default. The pair is what
+  `Start` classifies (§3.2); independent paths would let one flag move one
+  file and manufacture a false loss state out of configuration.
+- **Wiring order is law: config → control client → `Topics.Start` →
+  digest → drainer → tailer.** Start-before-tailer is §3.2's
+  pair-snapshot requirement (the sequence §3.5 test 5b pins). The digest
+  runs after Start because it sends to General through started Topics,
+  and before the tailer so backlog rows are counted, not streamed.
+- **One goroutine owns Topics.** The tailer's loop (digest included) is
+  the ONLY sender; the drainer runs as a second goroutine but sends
+  nothing, so §3.1's single-goroutine contract holds without a lock.
+  Phase 3's command replies are the first second sender — serializing
+  sends is THAT design's problem, named here so it is not discovered as a
+  race.
+- **A failed task lookup degrades the message, never the delivery.** The
+  row is the fact that a human moment happened; the objective is
+  decoration on it. The placeholder says what to do instead (open the
+  Ledger — R1.3's fallback posture, stated in words in §4.3). Dropping
+  the row for a lookup error would make a daemon hiccup eat a decision
+  moment.
+- **A failed send drops that one notification and advances the cursor** —
+  §3.4 step 4's accepted Phase 2 gap, inherited unchanged by live mode.
+  The failure is one Info line; the loop keeps its Phase 1 shape
+  (persist-after-every-row). A test pins the gap so it stays a decision.
+- **Digest-before-cursor, and a failed digest is fatal to startup.** The
+  digest is sent FIRST, the cursor persisted at the backlog's end second
+  — a kill between the two re-digests on the next start (at-least-once,
+  the cursor's own posture; the duplicate names itself as a catch-up). The
+  reverse order loses the backlog silently — the flood R1.2 forbids is
+  collapsed, but the LOSS it forbids would be real. Failing startup on a
+  failed digest matches Start's announce failures: the operator is
+  watching a process that just refused to start, which is the cheapest
+  possible time to learn Telegram is unreachable.
+- **An empty backlog sends nothing.** A fresh cursor is born at the
+  latest seq (D4), so a first start has no backlog by construction and
+  the digest is silent — no "caught up: 0" noise on every boot.
+- **The drainer acknowledges everything, always.** The offset advances
+  past every update — allowlisted or not — because an un-acked update
+  redelivers forever and would turn one stray message into a log loop.
+  Transport errors back off on M1's zero-value `Backoff` policy; a 429
+  waits its stated `RetryAfter` (the adapter reports, the caller waits —
+  §2.2's division). The drainer holds no state worth persisting: Phase 2
+  reads nothing from updates, so losing the offset across a restart at
+  worst re-logs a line.
+
+### 4.3 The words, verbatim
+
+The message for a task-entity notify row (first line, then one line per
+present field; absent fields drop their line rather than render empty):
+
+```
+<task id>: <to-state>
+objective: <objective>
+ask: <ask>
+```
+
+The ask, per state — the R1.3 "what is being asked", one sentence each:
+
+- `approval_required`: `approve or reject — daedalus task approve <id> /
+  daedalus task reject <id>`
+- `input_required`: `the task is waiting on input from you`
+- `verified`: `nothing — done and verified; integrate when ready`
+- `rejected`: `nothing — rejected; the note above says why`
+- `failed`: `nothing — it failed; retry or replan from the Ledger`
+- `expired`: `nothing — the approval window lapsed; re-approve from the
+  Ledger`
+
+Budget and proposal rows (kind-selected, not state-selected) render:
+
+```
+budget: <note>
+```
+```
+proposal: <note>
+```
+
+with the task line prefixed when the row carries a task id. The failed
+lookup placeholder, on the objective's line:
+
+```
+objective: (unavailable: the control plane did not answer — open the Ledger)
+```
+
+The digest (one message, General, counts are notify-rows only):
+
+```
+while disconnected: <N> notification(s) — <project> <n>, <project> <n>[, queue <n>]
+```
+
+projects in first-seen order, `queue` last for rows with no project. The
+drainer's refusal line (Info, not Telegram — the drill asserts the LINE):
+
+```
+chat: ignoring message from user <id>: not on chat-allowlist
+```
+
+### 4.4 Testing (TDD, red first)
+
+Scripted `EventSource`, scripted `Sender`, scripted `TaskLookup`, a
+scripted update source for the drainer; real temp files; the fake Telegram
+HTTP server only in the drill script.
+
+1. Renderer table over the notify-set: each state's message carries id,
+   objective, state, and its §4.3 ask verbatim; budget/proposal render
+   their kind-form; the PROJECT STRING APPEARS NOWHERE in any rendered
+   text (R5.1: the topic carries it).
+2. Lookup failure: the message still delivers, with the §4.3 placeholder
+   on the objective line — the moment is never dropped.
+3. Routing: a project row lands in that project's topic (created on first
+   use, M2's seam doing the work); a no-project row lands in General;
+   an ignore-verdict row delivers nothing and performs no lookup.
+4. The digest: a backlog spanning two projects and a queue row collapses
+   to ONE General message matching §4.3 with per-project counts in
+   first-seen order; no per-event sends, no topics created; the cursor
+   lands at the backlog's end. An empty backlog sends nothing.
+5. Digest ordering from the failure side: a failing digest send fails
+   startup with the cursor UNMOVED — the next start re-digests; nothing
+   was lost, merely repeated (at-least-once, stated).
+6. The live sequence (§3.5 test 5b, extended to the full wiring): fresh
+   directory → Start announces cold-start once, no digest (fresh cursor =
+   no backlog by construction), tailer finds the cursor and performs no
+   cold start of its own; a notify event then lands in its project's
+   topic.
+7. Send failure is the documented gap: a failing `Send` on one row writes
+   one Info line, the cursor still advances, the next row delivers — the
+   test that keeps §3.4 step 4 a decision instead of an accident.
+8. The drainer: a non-allowlisted update earns the §4.3 line verbatim and
+   no send; an allowlisted ordinary-text update earns silence and no
+   send; the offset advances past BOTH; a scripted 429 is waited out and
+   the poll resumes. The drainer never calls the Sender at all (asserted:
+   zero sends).
+9. Wiring refusals: missing config keys fail `daedalus chat` with §3.1's
+   one error naming all three; `--dry-run` still runs WITHOUT any of the
+   three keys present (Phase 1's mode must not acquire Phase 2's
+   dependencies).
+
+### 4.5 The exit drill and this milestone's checkpoint
+
+The plan's Phase 2 exit checkpoint is an eleven-step LIVE drill
+(chat-interface-plan.md §5), and most of its steps assert Telegram's real
+behaviour — deleted topics, General, a real second account — which no fake
+server can witness. The split, stated plainly:
+
+- **The scripted half** — `scripts/drill-chat-phase2.sh`, Phase 1's
+  assertion-counted style against the fake Telegram server and a real
+  control plane: the request shapes (topic create on first send, thread id
+  routing, the digest's one-message form, the refusal line), the registry
+  lifecycle (steps 4–9's file states, which are OURS, not Telegram's), and
+  kill/restart cursor behaviour. The script's header says what it does NOT
+  prove: Telegram's acceptance of any request, real topic deletion
+  semantics, real General behaviour.
+- **The operator checklist** — the eleven live steps, verbatim from the
+  plan, as `- [ ]` boxes in `docs/chat-phase2-drill.md`, each with its one
+  assertion spelled out. Only the operator holds the bot token and the
+  forum supergroup, so only the operator can tick them. **The sprint
+  closes on the TICKED boxes, not the written page** — a drill made
+  one-assertion-per-step so a skipped step cannot read as green must not
+  be closable by a document, which would be eleven skipped steps reading
+  as green in a new costume.
+
+M3's PR is complete when the scripted half is green in CI and the
+checklist document exists; Sprint 73 closes when the boxes are ticked.
