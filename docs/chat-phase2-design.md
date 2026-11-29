@@ -1,7 +1,8 @@
 # Chat interface — Phase 2 design
 
-**Status:** M1 designed, awaiting design review; M2 and M3 are sketched here
-and get their design sections when their PRs open.
+**Status:** M1 shipped (PR #2: three design rounds, two implementation
+rounds); M2 design approved (PR #3, six rounds) and implemented, in
+implementation review; M3 sketched, designed when its PR opens.
 **Date:** 2026-11-28
 **Governing documents:**
 [`chat-interface-requirements.md`](chat-interface-requirements.md) (approved),
@@ -33,7 +34,8 @@ Three milestones, bounded by what each can be tested against:
 - **M2 — config + the topic registry**: D5 made real. The three
   `config.json` keys, and the project→topic registry with its full lifecycle
   — born empty beside the cursor, create-on-first-send, stale-id recreate,
-  the three notices. A state machine over two files and two adapter calls.
+  the four notices of §3.3. A state machine over two files and two adapter
+  calls.
 - **M3 — the live notifier**: renderer, router, digest, the `daedalus chat`
   live mode, and the allowlist silence. Wires M1 and M2 to the Phase 1
   tailer; carries the scriptable half of the Phase 2 exit drill and the
@@ -198,16 +200,323 @@ diff empty; no import of `internal/chat/telegram` from anywhere yet (the
 wiring is M3's, and importing early would smuggle design decisions past M2's
 review).
 
-## 3. M2 — config + the topic registry (sketch; designed in its own PR)
+## 3. M2 — config + the topic registry
 
-The three `config.json` keys (`chat-bot-token`, `chat-allowlist`,
-`chat-forum-group`) read the way `auth-token` is read; the registry file
-beside the cursor implementing D5 verbatim — born empty at first start,
-create-on-first-send via M1's `CreateForumTopic`, stale-id recreate on
-`ErrThreadNotFound` with the history-was-lost notice, the orphaned-history
-notice when the registry alone is missing, the one-time cold-start
-announcement when both files are absent. Pure functions over two files and
-two adapter calls; every notice and both detection rules get table tests.
+### 3.1 What it is
+
+D5 made real, in two pieces inside `internal/chat` (package `chat`, beside
+the tailer — this is daedalus semantics over the adapter, not transport):
+
+- **The three `config.json` keys**, read in the `auth-token` posture
+  (entered once, never committed, never logged — R4.3): `chat-bot-token`
+  (the BotFather credential), `chat-allowlist` (Telegram user ids,
+  requirement R4.1), `chat-forum-group` (the supergroup's chat id, D5). A
+  missing key at `daedalus chat` startup is one actionable error naming all
+  three keys and where they go — not three successive failures.
+- **`Topics`** — the registry state machine. One type owning the registry
+  file (`<data-dir>/chat/registry.json`, beside the cursor; format
+  `{"bornInLoss": bool, "topics": {"<project>": <threadID>}}`), the forum
+  group id, and a two-method `Sender` interface (`SendMessage`,
+  `CreateForumTopic` — M1's client satisfies it; tests hand in a script, no
+  HTTP):
+
+```go
+// Start detects the four file-states (registry × cursor present/absent),
+// sends the announcements the state calls for, and then gives EVERY absent
+// file its birth: the empty registry when the registry is absent, and a
+// cursor at the latest seq (via the LatestSeq seam; same D4 value, same
+// galloping search the tailer uses) WHENEVER the cursor is absent — the
+// cursor-loss row as well as the fresh-install row, so "one source of
+// truth for the initial value" is true for all four rows, not three. The
+// component that CLASSIFIES the pair is the component that CREATES the
+// pair, so the classification cannot race whoever else might have written
+// one of the files first, and live mode's tailer ALWAYS finds a cursor.
+// Announce-before-birth is deliberate — see §3.2. Never replays anything.
+func (t *Topics) Start(ctx context.Context) error
+
+// Send renders nothing and routes nothing — it delivers text into the
+// project's topic, creating or recreating the topic as D5 requires, with
+// the right notice in the right case. threadID bookkeeping never escapes.
+func (t *Topics) Send(ctx context.Context, project, text string) error
+
+// SendGeneral delivers to the General topic (threadID 0 — the adapter's
+// omit-when-zero spelling). Queue/programme rows, announcements, digest.
+func (t *Topics) SendGeneral(ctx context.Context, text string) error
+```
+
+`Send` is the single seam M3 renders into: resolve-or-create, the
+recreate-once on `ErrThreadNotFound`, and every notice live BELOW it, so
+the notifier cannot forget one.
+
+`Topics` carries four seams, all interfaces or funcs so its tests run on
+scripted fakes and temp files: the two-method `Sender`, the registry/cursor
+paths, `LatestSeq func(ctx) (int64, error)` — in live mode a closure over
+the control client reusing the tailer's exported galloping search, so there
+is exactly one implementation of "what does a fresh cursor say" — and
+`persistRegistry func([]byte) error` (nil means the real atomic write),
+which exists for exactly one reason: it is the only reliable way to test
+the birth ORDERING (test 5e). Every filesystem trick fails — an unwritable
+parent breaks the cursor write too, and a directory at the registry path is
+UNREADABLE, so the rename-aside rule clears it before the write it was
+meant to obstruct. A decision justified by which misclassification a
+partial failure produces needs a test that can produce the partial failure.
+
+Beside the seams, `Topics` carries the tailer's `Info io.Writer`, for one
+fact: each failed registry persist writes one line naming the error (§3.4
+step 5 says why that line is the diagnosis).
+
+**Concurrency contract: single-goroutine, like the tailer's loop it serves.**
+`Topics` holds an in-memory map and rewrites a file on create; it is NOT
+safe for concurrent use, and says so where M1's `Client` says the opposite.
+This sentence exists for M3's digest path, which is exactly where a second
+goroutine would otherwise arrive.
+
+### 3.2 The state machine (D5, verbatim, as decisions)
+
+`Start` reads both files and classifies, exactly the four states the plan
+documents:
+
+An UNREADABLE registry is renamed aside first — to the first free name in
+`registry.json.corrupt`, `.corrupt.1`, `.corrupt.2`, … (a counter, not a
+clock: `Topics` has no clock seam and a filename is no reason to add one) —
+and then classifies as ABSENT. The counter is what makes "evidence, never
+deleted" TRUE on the second corruption: a fixed name would overwrite the
+first artefact exactly when an operator most wants both, and the first is
+the more valuable one — written by whatever went wrong originally, where
+the second may be downstream of it. Unreadable means UNREADABLE: a failed
+read (permission denied, a directory at the path — a root-owned file after
+a container rebuild reaches it) takes the same rename-aside path as a
+failed parse, because refusing on either is the outage this rule exists to
+forbid; the only refusal left is a failed RENAME, at which point nothing
+can proceed and the error is the honest answer. What the absence
+MEANS depends on the cursor, which is why the rename cannot skip the table:
+
+| registry | cursor | meaning | action |
+|---|---|---|---|
+| present | present | normal | nothing |
+| absent (or renamed-aside unreadable) | present | **registry loss** (detectable: the cursor proves a prior run) | enter loss-mode: `bornInLoss: true` in the reborn registry; every topic created against it opens with the orphaned-history notice |
+| present | absent | **cursor loss** (detectable: the registry proves a prior run) | send the cursor-lost announcement to General, once; `Start` then births the cursor at the latest seq |
+| absent (or renamed-aside unreadable) | absent | fresh install or wiped state — indistinguishable (D5); a damaged file with NO cursor beside it proves nothing, because row 2's justification is the cursor, and there is no prior delivery to have been orphaned | send the cold-start announcement to General, once; `Start` then births BOTH files — cursor first, then the empty registry (`bornInLoss: false`) — which is what makes it once |
+
+Decisions worth naming:
+
+- **The registry is born EMPTY at `Start`, not lazily at first send** — the
+  premise of the detection rule (D5: both files share a birth moment; lazy
+  creation misreads a quiet-board restart as a loss).
+- **A corrupt registry is never a refusal** — the asymmetry with the
+  cursor is deliberate and documented: a corrupt CURSOR refuses because
+  guessing skips events (Phase 1); a corrupt registry heals forward by
+  design (duplicate topics, never lost messages), so refusing would turn a
+  recoverable state into an outage. The corrupt file is kept, renamed —
+  and whether the resulting ABSENCE means loss (hedged notices) or fresh
+  (cold-start announcement) is the cursor's call, per the table: corrupt
+  WITH a cursor is a loss; corrupt WITHOUT one carries no evidence of
+  prior delivery and classifies as fresh-with-debris.
+- **Loss-mode is persisted in the registry file itself** — `"bornInLoss":
+  true` beside the topics map — not held as process state. Sticky-for-the-
+  process is not enough: row 2's own registry birth flips the pair to
+  present/present, so a RESTART would classify "normal" while the loss's
+  consequences (one duplicate topic per not-yet-posted project) are still
+  in the future — the action taken on the detection would erase the thing
+  that made it detectable, the same shape the eager birth fixed one turn
+  further out. A topic created against a loss-born registry gets the
+  hedged notice however many restarts have passed; the flag describes the
+  FILE, which is the right lifetime, and it never clears itself — its only
+  effect is a hedged sentence on a topic's first message. Clearing it is
+  an operator act: **stop `daedalus chat`, delete the field, restart** —
+  the order matters, because `Topics` rewrites the whole file from memory
+  on every create, so an edit made while the process runs is silently
+  reverted by the next topic (the edit "works", the noise stops, and the
+  flag reappears a week later looking unclearable). Re-reading the flag
+  before each persist would be the wrong fix — a file read per create to
+  avoid one line of instruction.
+- **`Start` runs before anything may write the cursor — a requirement of
+  the PAIR, not a convention.** The classification reads registry × cursor
+  as one snapshot; a tailer that cold-started first would turn a fresh
+  install into registry-absent/cursor-present, i.e. loss-mode, and every
+  first topic on a brand-new install would open with a false
+  orphaned-history notice — the exact misreading the eager birth exists to
+  prevent, reborn as a startup-ordering bug. With `Start` birthing every
+  ABSENT file — the registry when missing, the cursor in BOTH rows where
+  it is missing (loss and fresh alike) — live mode's tailer always FINDS a
+  cursor and never cold-starts; the tailer's own cold-start path remains
+  only for `--dry-run`, which has no `Topics` and no announcements. M3's
+  wiring is Start-then-Run in one goroutine, and §3.5's sequence test
+  exercises the ORDER, not just the file states.
+- **Within row 4's birth: cursor FIRST, registry second.** Two files mean
+  three outcomes, and the orders are not equivalent: registry-first with a
+  failed cursor write leaves present/absent, which the next `Start` reads
+  as CURSOR LOSS and announces "an unknown number of events … were
+  skipped" — a flat false claim on an install where nothing was ever
+  delivered (disk full, read-only mount, killed mid-start all reach it).
+  Cursor-first degrades the same failure to absent/present — registry
+  loss — whose notice is conditional and therefore merely unnecessary,
+  never false. Two files cannot be renamed atomically, so ordering, not a
+  bigger mechanism, is the honest answer; §3.5 test 5e pins it from the
+  failure side.
+- **Announce BEFORE birth — the table's order is a decision, not layout.**
+  The births are what flip the next start's classification to "normal", so
+  they must come last: a failed announcement (Telegram down, a 429, no
+  network at boot — all plausible at process start) then leaves the state
+  unclassified-as-announced, and the next `Start` re-announces —
+  at-least-once with a possible duplicate, the cursor's own posture. The
+  "natural" order — local setup, then network call — loses the
+  announcement PERMANENTLY: files present, next start reads "normal", and
+  the operator never learns why a second set of topics is appearing, which
+  is the entire job of that notice. §3.5 test 5c pins it.
+
+### 3.3 The notices, verbatim
+
+Written here so review happens on the words the operator reads:
+
+- cold start (both absent): `starting with no topic registry; if this
+  install previously had topics, new ones will be created alongside them`
+- cursor lost (registry survives): `the event cursor was lost: an unknown
+  number of events between the last delivery and now were skipped.
+  Resuming from the present.` — "between the last delivery and now" is
+  doing the work: everything up to the cursor's last save WAS delivered,
+  and the record of where that was is the thing that vanished, which is
+  also why the number is unknowable. The first draft said "events before
+  this point were not delivered", which an operator would read as "the
+  whole history was missed" and go hunting for approvals that were in fact
+  acted on.
+- topic recreated after hand-deletion (`ErrThreadNotFound` on send):
+  `this topic was recreated — the old topic's history was deleted with it`
+- topic created in loss-mode: `this topic was created after a registry
+  loss — if this project had a topic before, its earlier history is in an
+  older one` — "created", not "recreated", and conditional on purpose: a
+  project whose FIRST-EVER event arrives during loss-mode gets a topic
+  that was never recreated and has no older history, and nothing can
+  distinguish that case (the registry that would know is the thing that
+  was lost), so the words carry the uncertainty instead of asserting the
+  common case. Dropping "recreated" also keeps it distinguishable from the
+  hand-deletion notice, which CAN say recreated truthfully.
+
+The last two differ because the facts differ (D5: deleted vs orphaned), and
+each is sent INTO the topic it describes, as its first message.
+
+### 3.4 Send, exactly
+
+1. Look up the project in the in-memory map (loaded at Start). Miss →
+   `CreateForumTopic`, persist (atomic temp+rename, same idiom as the
+   cursor), send the loss-mode notice first if in loss-mode.
+2. Send the text with the topic's thread id.
+3. On `ErrThreadNotFound` — the hand-deletion case — recreate ONCE:
+   `CreateForumTopic`, persist, send the history-was-lost notice, retry the
+   send once. A second failure surfaces; retrying further would be the
+   adapter's no-retry rule violated one layer up.
+4. Any other error surfaces untouched (429 included — the POLL loop owns
+   waiting, M3). Stated plainly because it is a delivery-guarantee gap,
+   accepted for Phase 2: **a 429 (or any send failure after the cursor
+   advanced) drops that one notification** — R1.2's at-least-once covers
+   the event LOG, not Telegram's acceptance of a message, and the next
+   event re-states the board. Tightening this (send-before-advance, or a
+   send-side retry budget) is a Phase 3+ decision, recorded here so the
+   drill reading "a notification was lost" knows it found a documented
+   limit, not a bug.
+5. A failed registry persist — in create or recreate — does NOT cancel
+   what follows: the create has already succeeded at the thing that
+   matters (the topic exists on Telegram), and the notice it owes
+   describes Telegram's state, not the file's, so the failure falls
+   through — the id stays in memory, the registry is marked DIRTY, and
+   the notice and the delivery proceed. The next `Send` retries the
+   persist first, best-effort, so the file converges the moment the disk
+   heals. Keeping the entry is deliberate: delivery keeps working, and
+   rolling back would create a duplicate topic on every send while the
+   disk is sick. The retry is what makes keeping it safe — without one, a
+   single transient write error leaves the id unpersisted for the life of
+   the process, and the next restart creates a duplicate topic SILENTLY
+   (bornInLoss false, so no notice), the exact outcome D5 exists to
+   prevent, deferred far from its cause. Aborting on the failure is no
+   better: it loses the notice instead — the map already knows the topic,
+   so the create is never run again and the hedged or hand-deletion
+   notice is never owed again. "A persist failure is recoverable" means
+   one thing everywhere; the only fatal persist is `Start`'s, where
+   `started` is still false and nothing has been announced that the files
+   would contradict. Because the failure is otherwise invisible — every
+   send succeeds, every notice lands — each failed persist writes one line
+   to `Info` (the tailer's reporting path) naming the error. A permanently
+   sick disk otherwise presents, restart after restart, as recurring
+   registry loss: the hedged notices say what happened but point at the
+   wrong thing, and "the filesystem is read-only" is the one fact that
+   ends that investigation. The error channel keeps meaning one thing
+   (delivery); the diagnosis travels on Info, unlimited on purpose — a
+   create is rare, and a repeated line naming a read-only filesystem is
+   the opposite of noise.
+
+### 3.5 Testing (TDD, red first)
+
+Scripted `Sender` (records calls, programmable failures), real temp files:
+
+1. Four-state table test over `Start`: each state produces exactly the
+   announcements of §3.2's table and the right files afterwards.
+2. Start twice (no events between): the second start announces NOTHING —
+   the eager birth is what makes "one-time" true.
+3. `Send` to an unknown project creates, persists, then delivers; to a
+   known project delivers without creating; the registry file round-trips.
+4. Hand-deletion: scripted `ErrThreadNotFound` → recreate once, notice
+   first, send retried once; a second consecutive failure surfaces.
+5. Loss-mode: with cursor present and registry absent, a created topic
+   opens with the orphaned-history notice — and the SAME scenario with
+   both files absent does NOT (that is the cold-start case, announced in
+   General instead).
+5b. The SEQUENCE, not the file states: on a fresh directory, Start then
+   a tailer run classifies cold-start (announcement once, no loss-mode,
+   no orphaned-history notice on the first project's topic) — the test
+   that fails under the startup-ordering bug, which test 5's direct
+   file-state construction cannot catch; plus: after Start, the tailer
+   finds a cursor and performs NO cold start of its own (one source of
+   truth for the initial value) — asserted for the CURSOR-LOSS row too,
+   where Start announces and then births the cursor, so the tailer's
+   cold start is unreachable in live mode on every row.
+5c. Announce-before-birth: a Start whose announcement send FAILS leaves
+   the absent files absent, and the next Start re-announces — the
+   assertion that stops someone "tidying" the sequence into
+   birth-then-announce, which would lose the notice permanently.
+5d. Loss-mode survives restart: enter loss-mode (registry absent, cursor
+   present), Start, RESTART (new Topics over the same files), and a
+   project's first topic still opens with the hedged notice — the
+   bornInLoss flag in the file, not process memory, is what carries it.
+5e. Birth order inside row 4: inject a failing `persistRegistry` seam (the
+   filesystem offers no reliable lever — see §3.1 on the seam) so a fresh
+   Start fails AFTER writing the cursor; the next Start then classifies
+   registry loss (hedged), never cursor loss (false) — the test that
+   keeps a partial birth from telling the operator events were skipped on
+   an install that never delivered any.
+5f. The fifth state: an UNREADABLE registry with NO cursor renames the
+   damaged file aside and classifies as FRESH (cold-start announcement,
+   bornInLoss false) — not as loss, whose justification is the cursor
+   that is not there. The renamed-aside file exists afterwards in both
+   unreadable rows.
+6. Corrupt registry WITH the cursor present: renamed aside, loss-mode
+   entered, no refusal (5f is this test's other half, without the
+   cursor); a SECOND corruption renames to `.corrupt.1` and the first
+   artefact survives.
+7. Config: all three keys read; any missing → one error naming all three.
+8. Notices match §3.3 verbatim (a table test over the strings — the words
+   are the design).
+9. A failed persist heals: fail `persistRegistry` on the first send to a
+   project (the send still delivers — the failure only marks dirty),
+   restore it, send again — the second send delivers without re-creating,
+   and a RESTART over the same files finds the entry on disk and creates
+   no duplicate. The test that pins §3.4 step 5 from the failure side.
+9b. The loss-mode notice survives a failed persist: in loss-mode, fail
+   `persistRegistry` on a project's first send — the topic still opens
+   with the hedged notice, the event still delivers, and the file heals
+   on the next send.
+9c. The hand-deletion notice survives a failed persist: fail
+   `persistRegistry` on an `ErrThreadNotFound` recreate — the new topic
+   still opens with the history-was-deleted notice, the retried send
+   still delivers, and a restart finds the recreated id on disk.
+10. Unreadable ≠ malformed: a DIRECTORY at the registry path (cursor
+   present → loss-mode, per-topic notices, no announcement) and an
+   unreadable FILE (no cursor → fresh-with-debris, cold-start
+   announcement) are renamed aside and classified by the cursor, same as
+   corrupt JSON — never a refusal. Both keep the evidence.
+11. A failed persist writes exactly one `Info` line naming the error;
+   healthy persists (including the dirty retry that heals) write nothing
+   — the line that turns a recurring "registry loss" into "the
+   filesystem is read-only".
 
 ## 4. M3 — the live notifier (sketch; designed in its own PR)
 

@@ -191,20 +191,29 @@ func (t *Tailer) printRow(g control.GlobalEvent) {
 		g.Seq, verdict, g.Kind, g.EntityType, g.EntityID, g.To, g.TaskID, g.Project, note)
 }
 
-// latestSeq finds max(seq) without reading the log: a galloping probe then a
+// latestSeq delegates to LatestSeq — kept as a method so Run reads naturally.
+func (t *Tailer) latestSeq(ctx context.Context) (int64, error) {
+	return LatestSeq(ctx, t.Source)
+}
+
+// LatestSeq finds max(seq) without reading the log: a galloping probe then a
 // binary search over `since` with limit=1 — O(log max) single-row reads, each
 // one index seek against the store, instead of paging the whole history.
 // That matters twice over on a cold start: it runs against the store's single
 // connection (the one DefaultPoll's budget reasons about), and the cold-start
 // path is also the post-state-loss path (D5) — exactly when an operator is
 // watching. Nothing here is observed as output, so D4's never-replay holds.
-func (t *Tailer) latestSeq(ctx context.Context) (int64, error) {
+//
+// Package-level and EXPORTED because it is the one implementation of "what
+// does a fresh cursor say": the dry-run tailer's cold start uses it, and in
+// live mode Topics.Start uses it to birth the cursor (design §3.1/§3.2).
+func LatestSeq(ctx context.Context, source EventSource) (int64, error) {
 	// probe returns the first seq strictly after s, or 0 if none exists.
 	probe := func(s int64) (int64, error) {
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		rows, err := t.Source.GlobalEvents(s, 1)
+		rows, err := source.GlobalEvents(s, 1)
 		if err != nil || len(rows) == 0 {
 			return 0, err
 		}
@@ -266,10 +275,18 @@ func (t *Tailer) loadCursor() (int64, bool, error) {
 	return v, true, nil
 }
 
-// saveCursor persists the cursor atomically (temp + rename), so a kill
-// mid-write leaves the previous cursor rather than a torn file.
+// saveCursor persists the cursor atomically — shared with Topics.Start,
+// which births the cursor in live mode.
 func (t *Tailer) saveCursor(seq int64) error {
-	dir := filepath.Dir(t.CursorPath)
+	return writeCursorFile(t.CursorPath, seq)
+}
+
+// writeCursorFile persists a cursor atomically (temp + rename), so a kill
+// mid-write leaves the previous cursor rather than a torn file. One writer
+// implementation for the two writers (tailer cold start in dry-run,
+// Topics.Start in live mode).
+func writeCursorFile(path string, seq int64) error {
+	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("chat: creating cursor dir: %w", err)
 	}
@@ -286,7 +303,7 @@ func (t *Tailer) saveCursor(seq int64) error {
 		os.Remove(tmp.Name())
 		return fmt.Errorf("chat: writing cursor: %w", err)
 	}
-	if err := os.Rename(tmp.Name(), t.CursorPath); err != nil {
+	if err := os.Rename(tmp.Name(), path); err != nil {
 		os.Remove(tmp.Name())
 		return fmt.Errorf("chat: writing cursor: %w", err)
 	}
