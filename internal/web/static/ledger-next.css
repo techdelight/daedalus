@@ -109,6 +109,14 @@
     flex-direction: column;
     min-height: 0;
     padding: 18px 12px 12px;
+}
+
+/* The window's name sits 11px OUTSIDE its frame (control.css), so the window
+   itself must never scroll — overflow would turn it into a clip box and shave
+   the title to a sliver. This inner surface is what scrolls. */
+.chart-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
     overflow-y: auto;
     scrollbar-width: thin;
     scrollbar-color: var(--mana-frame-dk) transparent;
@@ -200,6 +208,25 @@
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+
+/* The narrow-layout floor. Hidden while the progression track is available;
+   below 900px it replaces both the track and the attempts gauge with the one
+   fact a compact row must never lose. */
+.chart-compact-state {
+    display: none;
+    justify-self: end;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    color: var(--mana-text-dim);
+    text-shadow: 1px 1px 0 var(--mana-ink);
+}
+
+.chart-compact-state.is-working { color: var(--mana-frame-pale); }
+.chart-compact-state.is-waiting { color: var(--mana-hp-mid); }
+.chart-compact-state.is-passed  { color: var(--mana-hp-hi); }
+.chart-compact-state.is-refused { color: var(--mana-hp-lo-lt); }
 
 /* --- the track ---------------------------------------------------------- */
 
@@ -485,6 +512,13 @@
     flex-direction: column;
     min-height: 0;
     padding: 18px 12px 12px;
+}
+
+/* Same contract as .chart-scroll: the on-frame title forbids overflow on the
+   window, so the map's canvas, legend and advisory scroll inside this. */
+.map-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
     overflow: auto;
 }
 
@@ -530,6 +564,14 @@
 }
 
 .map-node { cursor: pointer; }
+
+.map-node:focus-visible .map-node-box,
+.map-stub:focus-visible .map-stub-box {
+    stroke: var(--mana-frame-lit);
+    stroke-width: 3;
+}
+
+.map-stub { cursor: pointer; }
 
 .map-node-title {
     fill: var(--mana-frame-pale);
@@ -675,20 +717,33 @@
    ============================================================ */
 
 @media (max-width: 900px) {
-    .chart-head,
     .chart-row {
         grid-template-columns: 16px 54px minmax(0, 1fr) 86px;
     }
 
-    .chart-head-stages,
-    .chart-track {
+    /* The whole head goes, not just the stage labels: with the track and the
+       gauge gone it would be a lone ATTEMPTS label over a column of status
+       words — a header describing a column that is no longer there. */
+    .chart-head,
+    .chart-track,
+    .chart-ap {
         display: none;
     }
 
+    .chart-compact-state { display: block; }
+
     .chart-note { grid-column: 3 / 5; }
 
-    .ledger-map { overflow-x: auto; }
     .map-svg { width: 900px; flex: none; }
 
     .ledger-vocab { grid-template-columns: 110px minmax(0, 1fr); }
+}
+
+/* control.css's phone treatment was written for `.ledger-list`. These two new
+   primary surfaces wear the same one-screen-at-a-time contract explicitly. */
+@media (max-width: 780px) {
+    .ledger-body > .ledger-chart,
+    .ledger-body > .ledger-map {
+        grid-area: 1 / 1;
+    }
 }

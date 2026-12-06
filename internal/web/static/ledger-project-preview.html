@@ -92,6 +92,7 @@
     <div class="ff-window ledger-chart" id="chart">
       <span class="ff-window-title">Progression</span>
 
+      <div class="chart-scroll">
       <div class="chart-head">
         <span></span>
         <span></span>
@@ -111,11 +112,13 @@
 
       <div class="chart-group">Closed</div>
       <div id="chart-closed"></div>
+      </div>
     </div>
 
     <div class="ff-window ledger-desc" id="desc">
       <span class="ff-window-title">Entry</span>
       <div class="ledger-desc-head">
+        <button type="button" class="ledger-back" id="detail-back" aria-label="Back to progression">◀</button>
         <span class="ledger-desc-id" id="desc-id">T-13</span>
         <span class="ledger-desc-project" id="desc-project">daedalus</span>
         <span class="ledger-desc-status ledger-row-status is-refused" id="desc-status">refused</span>
@@ -366,6 +369,7 @@
     if (closed) {
       b.appendChild(span('chart-closed-mark', r.mark));
     } else {
+      b.appendChild(span('chart-compact-state ' + r.mark, r.state));
       b.appendChild(track(r.track));
       b.appendChild(gauge(r.ap));
     }
@@ -466,8 +470,17 @@
   }
 
   open.concat(shut).forEach(function (n) {
-    n.addEventListener('click', function () { select(n.dataset.id); });
+    n.addEventListener('click', function () {
+      select(n.dataset.id);
+      document.querySelector('.ledger-body').classList.add('is-entry');
+    });
     n.addEventListener('focus', function () { select(n.dataset.id); });
+  });
+
+  el('detail-back').addEventListener('click', function () {
+    document.querySelector('.ledger-body').classList.remove('is-entry');
+    var current = document.querySelector('.chart-row.is-current');
+    if (current) { current.focus(); }
   });
 
   // T-13 is the default because it is the row with the most to say: a track that
