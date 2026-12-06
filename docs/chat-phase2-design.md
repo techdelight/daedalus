@@ -584,16 +584,40 @@ prior value is preserved") and nothing else — retiring the greps while
 the heredoc still wrote six defaults would have reset the user's five
 preserved settings on every upgrade, with the chat-keys assertion
 green over the regression, because the chat keys are exactly the keys
-that would carry. One backfill survives, stated: if the merged file
-still lacks `data-dir`, `setup.sh` writes `$PREFIX/.cache` — without
-it, the binary falls back to its own directory's `.cache`, the
-per-version cache the layout forbids; today's
-`${OLD_DATA_DIR:-$PREFIX/.cache}` did this quietly. And `config-carry`
-joins `help`/`completion` in `run()`'s registry-free skip list, with
-no logging and no registry work: mid-install it executes against a
-half-built version directory whose skeleton config points nowhere the
-install uses, and a plumbing command that reads two files and writes
-one touches nothing else.
+that would carry. One backfill survives, delivered THROUGH the merge
+rather than around it — `setup.sh` cannot write a key into merged
+JSON without the sed-on-JSON idiom this paragraph retires: today's
+`OLD_DATA_DIR` grep stays as a PRESENCE PROBE (a read, the one
+judgment the script's idiom can make, empty-means-missing semantics
+intact), and when it comes back empty the minimal NEW includes
+`"data-dir": "$PREFIX/.cache"`, so NEW-wins carries the backfill like
+any other key — today's behaviour relocated, not reinvented. Without
+it the binary falls back to its own directory's `.cache`, the
+per-version cache the layout forbids. `config-carry`'s freedom from
+side effects takes TWO mechanisms, named apart because the obvious
+one does only half: it joins `help`/`completion` in `run()`'s
+registry-free skip list (no `ensureGuildMaster`, no registry work),
+AND it takes the `--help` posture in `ParseArgs` — `LogFile` left
+empty, no data-dir resolution, the path config.go already documents
+as side-effect-free — because `logging.Init` runs BEFORE the skip
+list and would otherwise `MkdirAll` the per-version cache this item
+exists to prevent, silently, on every upgrade; the skip list alone
+cannot stop it. And the carry runs where the heredoc merge sits
+today, BEFORE the `current` flip, failing the install LOUDLY on any
+error — an unreadable OLD included, because a trailing comma in a
+hand-edited config survives today's greps and kills a real parser —
+with `current` untouched and the old version still active. That is
+the OPPOSITE of `version prune`'s after-the-flip best-effort posture,
+said out loud so the script's one precedent for running the installed
+binary cannot be borrowed for a correctness-bearing step; on the
+error path the minimal NEW must never become the active config,
+which is every regression this item exists to prevent arriving at
+once. Pre-flip is also the atomicity answer: a torn
+`$VERSION_DIR/config.json` sits in a directory nothing resolves yet,
+and a rerun rewrites it wholesale, so the registry's temp+rename
+idiom is not needed — but only this order earns that. The abort
+leaves `versions/<new>` half-built where `daedalus version use` can
+see it; the error says to rerun the installer.
 
 The assertion, in `test-install.sh`: an upgrade over a config carrying
 the chat keys, a custom `data-dir`, and one key the binary does not
