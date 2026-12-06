@@ -559,35 +559,61 @@ The tailer gains one field: `Deliver func(g control.GlobalEvent)` — nil
 means `printRow` (dry-run unchanged); set, it replaces the print and
 nothing else. Loop, cursor posture, pageSize, Info: untouched.
 
-Two pieces outside `internal/chat`. First, **`setup.sh`'s upgrade merge
-carries every user-set `config.json` key forward**, derived from the
-old file rather than the five-key enumeration it has today — the
-repo's own recurring defect (a hand-written list that code moved
-past), and the fix the operator manual's "entered once" depends on:
-today an upgrade silently drops the three chat keys (and `auth-token`,
-which only escapes notice by self-regenerating). The instrument is
-named, because the choice is the design decision: the just-installed
-binary. `$VERSION_DIR/daedalus` is on disk before the config is
-written and owns a real JSON parser, where the script's grep/sed idiom
-is exactly why the enumeration exists — it cannot carry
-`chat-allowlist`, an array. A small plumbing subcommand, added loudly:
-`daedalus config-carry <old> <new>` — every key present in NEW wins
-(`version` stamped fresh, plus the keys this run's CLI flags set:
-`setup.sh`'s own stated precedence), every other key in OLD carries
-forward verbatim, arrays included; the five greps retire with the
-enumeration. No jq, no python3, no new host dependency. Asserted in
-`test-install.sh`: an upgrade over a config carrying the chat keys
-preserves them.
+Two pieces beyond the four seams. The first is outside
+`internal/chat`: **`setup.sh`'s upgrade merge carries every user-set
+`config.json` key forward**, derived from the old file rather than the
+five-key enumeration it has today — the repo's own recurring defect (a
+hand-written list that code moved past), and the fix the operator
+manual's "entered once" depends on: today an upgrade silently drops
+the three chat keys (and `auth-token`, which only escapes notice by
+self-regenerating). The instrument is the just-installed binary —
+`$VERSION_DIR/daedalus` is on disk (the payload copy) before the
+config is written and owns a real JSON parser, where the script's
+grep/sed idiom cannot carry `chat-allowlist`, an array. A plumbing
+subcommand, added loudly: `daedalus config-carry <old> <new>`,
+operating on RAW JSON MAPS and never on `core.AppConfig` — the typed
+struct knows all of today's keys and none of tomorrow's, the
+enumerated list reborn in Go. The merge rule, stated against the file
+the script actually builds: on upgrade the config heredoc shrinks to a
+minimal NEW — `version`, plus only the keys this run's CLI flags
+explicitly set — and the full default set becomes the fresh-install
+branch's alone; `config-carry` then carries every other OLD key
+forward verbatim, arrays included. NEW-wins is then exactly the stated
+precedence ("CLI flags win over the previous config; otherwise the
+prior value is preserved") and nothing else — retiring the greps while
+the heredoc still wrote six defaults would have reset the user's five
+preserved settings on every upgrade, with the chat-keys assertion
+green over the regression, because the chat keys are exactly the keys
+that would carry. One backfill survives, stated: if the merged file
+still lacks `data-dir`, `setup.sh` writes `$PREFIX/.cache` — without
+it, the binary falls back to its own directory's `.cache`, the
+per-version cache the layout forbids; today's
+`${OLD_DATA_DIR:-$PREFIX/.cache}` did this quietly. And `config-carry`
+joins `help`/`completion` in `run()`'s registry-free skip list, with
+no logging and no registry work: mid-install it executes against a
+half-built version directory whose skeleton config points nowhere the
+install uses, and a plumbing command that reads two files and writes
+one touches nothing else.
 
-Second, one shipped M2 string changes, red-first: **the three-key
-refusal in `internal/chat/config.go` names the file the binary
-actually reads** — `<prefix>/current/config.json`, the binary's own
-resolved directory — instead of "beside the daedalus install", the
-ambiguity the manual's §2 spends a paragraph untangling; the refusal
-reaches every operator at failure time, the manual only the one who
-has it open. "Entered once" stays in it, made true by the merge above
-landing in the same milestone. The refusal's location words get the
-same table-test pin as the notices.
+The assertion, in `test-install.sh`: an upgrade over a config carrying
+the chat keys, a custom `data-dir`, and one key the binary does not
+know preserves all three. The harness must run a REAL binary to
+assert it — `create_mock_release` fabricates shell fakes that echo
+and exit, and the existing "Upgrade preserves settings" test would
+fail permanently the day the greps retire — so the install-test CI
+job gains a Go build step whose `daedalus` is substituted into the
+mock release. "No new host dependency" is the OPERATOR's sentence;
+the test-time Go toolchain this adds to that job is named here.
+
+The second piece is inside `internal/chat`, one shipped M2 string
+changed red-first: **the three-key refusal in `config.go` names the
+file the binary actually reads** — `<prefix>/current/config.json`, the
+binary's own resolved directory — instead of "beside the daedalus
+install", the ambiguity the manual's §2 spends a paragraph untangling;
+the refusal reaches every operator at failure time, the manual only
+the one who has it open. "Entered once" stays in it, made true by the
+merge above landing in the same milestone. The refusal's location
+words get the same table-test pin as the notices.
 
 ### 4.2 Decisions
 
@@ -856,7 +882,17 @@ HTTP server only in the drill script.
    loss again — never registry loss. An implementation that sends the
    line only in the cold-start branch of `Start`'s switch passes the
    first three fixtures and delivers nothing on exactly this boot;
-   this fixture is why it cannot.
+   this fixture is why it cannot. A FIFTH fixture pins row 2's
+   SILENCE — the fourth's mirror, one row over: registry absent (the
+   rename-aside unreadable variant reaches the same branch), cursor
+   PRESENT, approval pending, empty backlog → loss-mode entered as
+   §3.2 says, NO still-waiting line, and the pending-approvals seam
+   called ZERO times — §4.2's "reads only in its two gap rows" pinned
+   as a count, not a sentence. The implementation this kills keys the
+   line to "any absent file": it passes every other fixture and buys
+   a duplicate line beside every non-empty-backlog digest plus false
+   catch-up noise on every loss-mode restart — the anti-noise promise
+   broken on proven-continuity boots.
 7. Send failure is the documented gap: a failing `Send` on one row writes
    one Info line, the cursor still advances, the next row delivers — the
    test that keeps §3.4 step 4 a decision instead of an accident.
