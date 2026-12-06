@@ -13,14 +13,17 @@ import (
 
 	"github.com/techdelight/daedalus/core"
 	"github.com/techdelight/daedalus/internal/chat"
+	"github.com/techdelight/daedalus/internal/chat/telegram"
+	"github.com/techdelight/daedalus/internal/config"
+	"github.com/techdelight/daedalus/internal/control"
 )
 
 // manageChat dispatches `daedalus chat` — the phone interface's process
-// (docs/chat-interface-plan.md). Phase 1 ships ONLY `--dry-run`: the event
-// tailer printing to stdout with a persisted cursor and the notify/ignore
-// classification, no messenger attached. Refusing anything else loudly is
-// deliberate — a bare `daedalus chat` that silently did the dry-run would
-// become a different command in Phase 2, under the operator's feet.
+// (docs/chat-interface-plan.md). Bare `daedalus chat` is LIVE mode (Phase
+// 2): the Telegram notifier, exactly what Phase 1's loud refusal promised.
+// `--dry-run` keeps its Phase 1 behaviour byte for byte and needs none of
+// the three chat keys (§4.4 test 9: Phase 1's mode must not acquire Phase
+// 2's dependencies).
 func manageChat(cfg *core.Config) error {
 	args := cfg.ChatArgs
 	dryRun := false
@@ -54,9 +57,14 @@ func manageChat(cfg *core.Config) error {
 			return fmt.Errorf("chat: unknown argument %q", args[i])
 		}
 	}
+	// SIGTERM/SIGINT end the loop between rows, after the cursor for the last
+	// delivered row is persisted — exactly-once across a kill/restart is what
+	// both drills assert.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	if !dryRun {
-		printChatUsage()
-		return fmt.Errorf("chat: only --dry-run exists yet — the messenger is Phase 2 of docs/chat-interface-plan.md")
+		return runLiveChat(ctx, cfg, cursor, poll)
 	}
 
 	// The HUMAN socket, via the same auto-spawning path `daedalus task` uses.
@@ -73,25 +81,88 @@ func manageChat(cfg *core.Config) error {
 		Out:        os.Stdout,
 		Info:       os.Stderr,
 	}
-	// SIGTERM/SIGINT end the loop between rows, after the cursor for the last
-	// printed row is persisted — which is what lets the Phase 1 drill assert
-	// exactly-once across a kill/restart.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	return tailer.Run(ctx)
+}
+
+// runLiveChat is live mode — the messenger Phase 1's refusal promised
+// (design §4.2: bare `daedalus chat` is live mode). The wiring order is
+// law: config → control client → Topics.Start → digest → drainer → tailer
+// (§4.2) — config FIRST, so a missing key refuses before anything spawns,
+// and Start before the tailer because Start classifies the registry×cursor
+// pair as one snapshot (§3.2).
+func runLiveChat(ctx context.Context, cfg *core.Config, cursor string, poll time.Duration) error {
+	appCfg, err := config.LoadAppConfig(cfg.ScriptDir)
+	if err != nil {
+		return fmt.Errorf("chat: reading config.json: %w", err)
+	}
+	chatCfg, err := chat.ConfigFromApp(appCfg)
+	if err != nil {
+		return err
+	}
+	api, err := controlClient(cfg)
+	if err != nil {
+		return err
+	}
+	tg := telegram.NewClient(chatCfg.BotToken)
+	// The drill's seam: the scripted half runs this process against a fake
+	// Telegram HTTP server (design §4.5), same lever family as
+	// DAEDALUS_CONTROL_FAKE_RUNNER. Live operation never sets it.
+	if base := os.Getenv("DAEDALUS_CHAT_TELEGRAM_BASE"); base != "" {
+		tg.BaseURL = base
+	}
+	pending := func(context.Context) ([]control.Task, error) { return api.PendingApprovals() }
+	topics := &chat.Topics{
+		Group: chatCfg.ForumGroup,
+		// The registry lives beside the cursor IN USE — derived from the
+		// --cursor flag, never fixed at the default, so one flag cannot move
+		// one file and manufacture a false loss state (§4.2).
+		RegistryPath:     filepath.Join(filepath.Dir(cursor), "registry.json"),
+		CursorPath:       cursor,
+		Sender:           tg,
+		LatestSeq:        func(ctx context.Context) (int64, error) { return chat.LatestSeq(ctx, api) },
+		PendingApprovals: pending,
+		Info:             os.Stderr,
+	}
+	if err := topics.Start(ctx); err != nil {
+		return err
+	}
+	if err := chat.RunDigest(ctx, api, topics, pending, cursor); err != nil {
+		return err
+	}
+	drainer := &chat.Drainer{Source: tg, Allowed: chatCfg.Allowed, Info: os.Stderr}
+	go func() {
+		// The drainer sends nothing and touches no registry, so §3.1's
+		// single-goroutine contract on Topics holds without a lock (§4.2);
+		// its only exits are ctx cancellation, which ends the tailer too.
+		_ = drainer.Run(ctx)
+	}()
+	notifier := &chat.Notifier{Topics: topics, Lookup: api.TaskStatus, Info: os.Stderr}
+	tailer := &chat.Tailer{
+		Source:     api,
+		CursorPath: cursor,
+		Poll:       poll,
+		Out:        os.Stdout,
+		Info:       os.Stderr,
+		Deliver:    func(g control.GlobalEvent) { notifier.Deliver(ctx, g) },
+	}
 	return tailer.Run(ctx)
 }
 
 func printChatUsage() {
-	fmt.Println("Usage: daedalus chat --dry-run [--cursor <path>] [--poll <duration>]")
+	fmt.Println("Usage: daedalus chat [--dry-run] [--cursor <path>] [--poll <duration>]")
 	fmt.Println()
-	fmt.Println("  The chat interface's notifier, without a messenger (Phase 1 of")
-	fmt.Println("  docs/chat-interface-plan.md): tails the control plane's event log to")
-	fmt.Println("  stdout, one tab-separated line per event —")
+	fmt.Println("  The chat interface's notifier (docs/chat-interface-plan.md). Bare")
+	fmt.Println("  `daedalus chat` is LIVE mode: delivers notifications to Telegram,")
+	fmt.Println("  one topic per project — needs chat-bot-token, chat-allowlist and")
+	fmt.Println("  chat-forum-group in config.json (docs/chat-operator-setup.md).")
+	fmt.Println()
+	fmt.Println("  --dry-run prints to stdout instead and needs none of the keys:")
+	fmt.Println("  one tab-separated line per event —")
 	fmt.Println("      seq  verdict  kind  entity  to-state  task  project  note")
 	fmt.Println("  — where verdict is the notify/ignore classification from")
 	fmt.Println("  docs/chat-events-inventory.md.")
 	fmt.Println()
-	fmt.Println("  --dry-run            required; the only mode that exists yet")
+	fmt.Println("  --dry-run            print, do not send; no Telegram config needed")
 	fmt.Printf("  --cursor <path>      cursor file (default <data-dir>/chat/cursor)\n")
 	fmt.Printf("  --poll <duration>    poll cadence (default %s; see DefaultPoll for why)\n", chat.DefaultPoll)
 	fmt.Println()

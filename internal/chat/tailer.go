@@ -92,6 +92,10 @@ type Tailer struct {
 	Poll time.Duration
 	// Out receives one line per observed event (the dry-run surface).
 	Out io.Writer
+	// Deliver, when set, replaces printRow with the live notifier (§4.1's
+	// invariant: Phase 2 replaces Out, not the loop) — nil means printRow,
+	// which is dry-run unchanged. Loop, cursor posture, pageSize: untouched.
+	Deliver func(g control.GlobalEvent)
 	// Info receives startup announcements and transient-error notes — kept
 	// apart from Out so a drill can assert on observed events alone.
 	Info io.Writer
@@ -158,7 +162,11 @@ func (t *Tailer) drain(ctx context.Context, cur int64) (int64, error) {
 				return cur, nil
 			default:
 			}
-			t.printRow(g)
+			if t.Deliver != nil {
+				t.Deliver(g)
+			} else {
+				t.printRow(g)
+			}
 			cur = g.Seq
 			// Persisting after EVERY row is a recorded trade, not an accident:
 			// R1.2's at-least-once-with-seq-dedup would permit saving once per

@@ -71,6 +71,14 @@ type Topics struct {
 	// closure over the control client reusing the tailer's exported galloping
 	// search, so there is exactly ONE implementation of the initial value.
 	LatestSeq func(ctx context.Context) (int64, error)
+	// PendingApprovals is the wiring's second seam beside LatestSeq (design
+	// §4.2): in the two gap rows — the only rows that birth a cursor — Start
+	// sends the still-waiting line after the row's own announcement and
+	// BEFORE any birth, so a failed send leaves the files unborn and the
+	// next start classifies the same gap and re-fires (§3.2's announce-
+	// before-birth mechanism, protecting this line too). nil sends no line,
+	// which is dry-run and every shipped §3.5 test.
+	PendingApprovals PendingReader
 	// Info is the tailer's reporting path, carried here for one fact: each
 	// failed registry persist writes one line naming the error (§3.4 step 5).
 	// Delivery succeeds and the notices land either way, so without this
@@ -121,18 +129,24 @@ func (t *Topics) Start(ctx context.Context) error {
 			return err
 		}
 
-	case regPresent && !curPresent: // cursor loss — announce, then birth the cursor
+	case regPresent && !curPresent: // cursor loss — announce, the line, then birth the cursor
 		if _, err := t.Sender.SendMessage(ctx, t.Group, 0, NoticeCursorLost); err != nil {
 			return fmt.Errorf("chat: announcing the cursor loss: %w", err)
+		}
+		if err := t.stillWaiting(ctx); err != nil {
+			return err
 		}
 		if err := t.birthCursor(ctx); err != nil {
 			return err
 		}
 		t.topics, t.bornInLoss = reg.TopicsMap, reg.BornInLoss
 
-	default: // fresh install or wiped state — announce, then birth both, cursor first
+	default: // fresh install or wiped state — announce, the line, then birth both, cursor first
 		if _, err := t.Sender.SendMessage(ctx, t.Group, 0, NoticeColdStart); err != nil {
 			return fmt.Errorf("chat: announcing the cold start: %w", err)
+		}
+		if err := t.stillWaiting(ctx); err != nil {
+			return err
 		}
 		if err := t.birthCursor(ctx); err != nil {
 			return err
@@ -213,6 +227,33 @@ func (t *Topics) createTopic(ctx context.Context, project string) (int64, error)
 		}
 	}
 	return threadID, nil
+}
+
+// stillWaiting sends §4.3's gap-boot catch-up: the still-waiting line,
+// standalone in General, inside the announce-before-birth window. A failed
+// READ degrades to the placeholder line — the renderer's posture, a daemon
+// hiccup must not eat the catch-up. A failed SEND propagates, files unborn:
+// the gap trigger's at-least-once, which a post-Start digest cannot provide
+// because Start consumes the gap evidence (§4.2). This runs ONLY from the
+// two gap rows — the proven-continuity rows never read the seam at all.
+func (t *Topics) stillWaiting(ctx context.Context) error {
+	if t.PendingApprovals == nil {
+		return nil
+	}
+	var line string
+	tasks, err := t.PendingApprovals(ctx)
+	switch {
+	case err != nil:
+		line = stillWaitingPlaceholder
+	case len(tasks) > 0:
+		line = stillWaitingLine(tasks)
+	default:
+		return nil // nothing pending: silence, asserted against the empty read
+	}
+	if _, err := t.Sender.SendMessage(ctx, t.Group, 0, line); err != nil {
+		return fmt.Errorf("chat: sending the still-waiting line: %w", err)
+	}
+	return nil
 }
 
 // birthCursor writes the initial cursor at the latest seq — D4's rule, via
