@@ -559,14 +559,35 @@ The tailer gains one field: `Deliver func(g control.GlobalEvent)` — nil
 means `printRow` (dry-run unchanged); set, it replaces the print and
 nothing else. Loop, cursor posture, pageSize, Info: untouched.
 
-One piece outside `internal/chat`: **`setup.sh`'s upgrade merge carries
-every user-set `config.json` key forward**, derived from the old file
-rather than the five-key enumeration it has today — the repo's own
-recurring defect (a hand-written list that code moved past), and the
-fix the operator manual's "entered once" depends on: today an upgrade
-silently drops the three chat keys (and `auth-token`, which only
-escapes notice by self-regenerating). Asserted in `test-install.sh`:
-an upgrade over a config carrying the chat keys preserves them.
+Two pieces outside `internal/chat`. First, **`setup.sh`'s upgrade merge
+carries every user-set `config.json` key forward**, derived from the
+old file rather than the five-key enumeration it has today — the
+repo's own recurring defect (a hand-written list that code moved
+past), and the fix the operator manual's "entered once" depends on:
+today an upgrade silently drops the three chat keys (and `auth-token`,
+which only escapes notice by self-regenerating). The instrument is
+named, because the choice is the design decision: the just-installed
+binary. `$VERSION_DIR/daedalus` is on disk before the config is
+written and owns a real JSON parser, where the script's grep/sed idiom
+is exactly why the enumeration exists — it cannot carry
+`chat-allowlist`, an array. A small plumbing subcommand, added loudly:
+`daedalus config-carry <old> <new>` — every key present in NEW wins
+(`version` stamped fresh, plus the keys this run's CLI flags set:
+`setup.sh`'s own stated precedence), every other key in OLD carries
+forward verbatim, arrays included; the five greps retire with the
+enumeration. No jq, no python3, no new host dependency. Asserted in
+`test-install.sh`: an upgrade over a config carrying the chat keys
+preserves them.
+
+Second, one shipped M2 string changes, red-first: **the three-key
+refusal in `internal/chat/config.go` names the file the binary
+actually reads** — `<prefix>/current/config.json`, the binary's own
+resolved directory — instead of "beside the daedalus install", the
+ambiguity the manual's §2 spends a paragraph untangling; the refusal
+reaches every operator at failure time, the manual only the one who
+has it open. "Entered once" stays in it, made true by the merge above
+landing in the same milestone. The refusal's location words get the
+same table-test pin as the notices.
 
 ### 4.2 Decisions
 
@@ -739,7 +760,8 @@ lookup placeholder, on the objective's line:
 objective: (unavailable: the control plane did not answer — open the Ledger)
 ```
 
-The digest (one message, General, counts are notify-rows only):
+The digest (one message, General, sent only when the backlog is
+non-empty — §4.2's narrowing; counts are notify-rows only):
 
 ```
 while disconnected: <N> notification(s) — <project> <n>, <project> <n>[, queue <n>]
@@ -747,16 +769,27 @@ still waiting: <task id>, <task id>
 ```
 
 projects in first-seen order, `queue` last for rows with no project; the
-first line only when the backlog is non-empty, the second only when the
-line may fire (§4.2's continuity rule) and `PendingApprovals()` returns
-tasks (in the read's order), the message only when at least one line
-exists. When the read fails, the second line is instead:
+counts line always present (a digest EXISTS only on a non-empty
+backlog), the second line only when `PendingApprovals()` returns tasks
+(in the read's order). When the read fails, the second line is instead:
 
 ```
 still waiting: (unavailable — the control plane did not answer; open the Ledger)
 ```
 
-— the objective placeholder's shape, for the renderer's reason. The
+— the objective placeholder's shape, for the renderer's reason.
+
+The gap-boot catch-up — `Start`'s speech, not a digest (§4.2): on a
+cold-start or cursor-loss boot, after the row's own announcement and
+before any birth, the same form standalone in General:
+
+```
+still waiting: <task id>, <task id>
+```
+
+sent only when the read returns tasks; a failed read sends the
+placeholder line above, alone — same shape at both sites, so the
+operator learns one form. The
 drainer's refusal line (Info, not Telegram — the drill asserts the LINE):
 
 ```
@@ -813,7 +846,17 @@ HTTP server only in the drill script.
    A third fixture with NOTHING pending pins the silent case:
    cold-start announcement alone, no line, no digest — silence asserted
    against the empty read that produces it, not against the fresh
-   directory, which no longer implies it.
+   directory, which no longer implies it. A FOURTH fixture drives the
+   OTHER gap row, which fresh-directory fixtures cannot reach and §4.2
+   calls the case that matters most: registry present, cursor absent,
+   approval pending → the cursor-lost notice, then the line naming the
+   task, the cursor born after both, the registry untouched; and its
+   failure half: the line's send fails → the cursor still unborn, the
+   registry untouched and UNRENAMED, the next start classifying cursor
+   loss again — never registry loss. An implementation that sends the
+   line only in the cold-start branch of `Start`'s switch passes the
+   first three fixtures and delivers nothing on exactly this boot;
+   this fixture is why it cannot.
 7. Send failure is the documented gap: a failing `Send` on one row writes
    one Info line, the cursor still advances, the next row delivers — the
    test that keeps §3.4 step 4 a decision instead of an accident.
