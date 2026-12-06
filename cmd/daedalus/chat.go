@@ -109,6 +109,11 @@ func runLiveChat(ctx context.Context, cfg *core.Config, cursor string, poll time
 	// DAEDALUS_CONTROL_FAKE_RUNNER. Live operation never sets it.
 	if base := os.Getenv("DAEDALUS_CHAT_TELEGRAM_BASE"); base != "" {
 		tg.BaseURL = base
+		// Said out loud, like the fake-runner lever it imitates: a var left
+		// exported after a drill session would otherwise point a production
+		// bot at nowhere and the operator would see only silence. The URL
+		// identifies the redirect; the token never appears (R4.3).
+		fmt.Fprintf(os.Stderr, "chat: Telegram base overridden to %s (DAEDALUS_CHAT_TELEGRAM_BASE) — drill use only\n", base)
 	}
 	pending := func(context.Context) ([]control.Task, error) { return api.PendingApprovals() }
 	topics := &chat.Topics{

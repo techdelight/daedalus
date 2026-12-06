@@ -527,7 +527,9 @@ pieces in `internal/chat`, each one seam wide, plus the command wiring.
 
 - **The renderer** — `RenderEvent(g control.GlobalEvent, look TaskLookup)
   string`: the R1.3 message built from NAMED fields only (R4.6): task id,
-  objective, state, the ask. The project is deliberately NOT in the text —
+  objective, state, the note when the row carries one — the rejected ask
+  says "the note above says why", and an ask pointing at a line the form
+  never renders would be the design contradicting itself — and the ask. The project is deliberately NOT in the text —
   it travels as the topic (R5.1); a test pins its absence. `TaskLookup
   func(id string) (control.StatusView, error)` exists because the D4 row
   does not carry the objective and R1.3 requires it: one `TaskStatus` read
@@ -780,6 +782,7 @@ present field; absent fields drop their line rather than render empty):
 ```
 <task id>: <to-state>
 objective: <objective>
+note: <note>
 ask: <ask>
 ```
 

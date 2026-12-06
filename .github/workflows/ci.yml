@@ -67,6 +67,29 @@ jobs:
           path: internal/web/playwright-report/
           retention-days: 14
 
+  chat-drill:
+    name: Chat Drills (scripted half)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      # chat-phase2-design.md §4.5: M3's PR is complete when the scripted
+      # half is green IN CI — green on a laptop decays silently. The Phase 1
+      # drill rides along because it is the automated home of §4.4 test 9's
+      # second half: --dry-run running against a config with no chat keys.
+      - name: Phase 1 tailer drill
+        run: bash scripts/drill-chat-tailer.sh
+
+      - name: Phase 2 live drill
+        run: bash scripts/drill-chat-phase2.sh
+
   install-test:
     name: Install Script Tests
     runs-on: ${{ matrix.os }}
