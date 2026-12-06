@@ -79,6 +79,15 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      # The install harness builds a REAL daedalus for the mock release:
+      # config-carry (the upgrade merge) is correctness-bearing and a shell
+      # fake would carry nothing (chat-phase2-design.md §4.1). Test-time
+      # dependency only — the operator's install needs no Go.
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
       - name: Run install tests
         run: bash scripts/test-install.sh
 

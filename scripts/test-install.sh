@@ -198,26 +198,41 @@ PLATFORM="${OS}-${ARCH}"
 # through scripts/package-release.sh — the same packager CI uses — then point
 # install.sh at it via DAEDALUS_ARCHIVE_DIR. The version is baked into the
 # packaged config.json by the packager, exactly as in a real release.
+# config-carry (the upgrade merge, chat-phase2-design.md §4.1) is
+# correctness-bearing and runs the just-installed `daedalus` itself, so the
+# mock release carries a REAL daedalus — a shell fake echoes and exits 0,
+# would silently carry nothing, and the upgrade tests would assert against
+# air. Everything else stays fake. This is a TEST-TIME Go dependency, named
+# in the design; the operator's install still needs nothing new.
+REAL_DAEDALUS="$TMPDIR_ROOT/real-daedalus"
+if ! (cd "$REPO_ROOT" && go build -o "$REAL_DAEDALUS" ./cmd/daedalus); then
+    echo "FATAL: building the real daedalus for the harness failed — the Go toolchain is required" >&2
+    exit 1
+fi
+
 create_mock_release() {
     local version="$1"
     local staging
     staging="$(mktemp -d)"
 
-    # Fake per-platform binaries (host platform names).
+    # Per-platform binaries (host platform names): a real daedalus, the
+    # rest fake.
     for b in daedalus skill-catalog-mcp project-mgmt-mcp guild-mcp guild-control-mcp daedalus-coordinator daedalus-control daedalus-runner; do
-        printf '#!/bin/sh\necho "%s %s"\n' "$b" "$version" > "$staging/${b}-${PLATFORM}"
+        if [[ "$b" == "daedalus" ]]; then
+            cp "$REAL_DAEDALUS" "$staging/${b}-${PLATFORM}"
+        else
+            printf '#!/bin/sh\necho "%s %s"\n' "$b" "$version" > "$staging/${b}-${PLATFORM}"
+        fi
         chmod 755 "$staging/${b}-${PLATFORM}"
     done
 
-    # Runtime files (config.json ships the empty-version template).
+    # Runtime files: ask the packager what it requires — the hand-written
+    # echo list this replaces is how the harness broke when
+    # daedalus-reclaim.sh joined the requirement (916acc3) and nobody
+    # updated the copy; --stage-runtime IS the derived list. Then overlay
+    # the empty-version config template and the setup.sh under test.
+    bash "$PACKAGE_SH" --stage-runtime "$staging" >/dev/null
     echo '{"version":""}' > "$staging/config.json"
-    echo "compose: true" > "$staging/docker-compose.yml"
-    echo "FROM alpine" > "$staging/Dockerfile"
-    echo '#!/bin/sh' > "$staging/entrypoint.sh"
-    echo '{}' > "$staging/claude.json"
-    echo '{}' > "$staging/settings.json"
-    echo "DAEDALUS" > "$staging/logo.txt"
-    echo "@echo off" > "$staging/wsl2-network.bat"
     cp "$SETUP_SH" "$staging/setup.sh"
     chmod 755 "$staging/setup.sh"
 
@@ -318,14 +333,21 @@ TEST_PREFIX_UPG="$TMPDIR_ROOT/test4-prefix"
 create_mock_release "0.7.0"
 run_install --prefix "$TEST_PREFIX_UPG" --no-link > /dev/null 2>&1
 
-# Modify the active version's config.json to simulate user customization
+# Modify the active version's config.json to simulate user customization —
+# including the three chat keys (one an ARRAY, which the retired per-key
+# grep could never carry) and one key the binary does not know, which is
+# what pins the merge as a raw-map operation (chat-phase2-design.md §4.1).
 cat > "$TEST_PREFIX_UPG/current/config.json" <<EOCFG
 {
   "version": "0.7.0",
   "data-dir": "/custom/data",
   "debug": true,
   "image-prefix": "my-registry/runner",
-  "log-file": "/custom/data/my.log"
+  "log-file": "/custom/data/my.log",
+  "chat-bot-token": "123456:TEST-TOKEN",
+  "chat-allowlist": [111111111, 222222222],
+  "chat-forum-group": -1001234567890,
+  "future-key-unknown-to-this-binary": "carried"
 }
 EOCFG
 
@@ -340,6 +362,12 @@ assert_contains "data-dir preserved" '"data-dir": "/custom/data"' "$UPG_CONFIG"
 assert_contains "debug preserved" '"debug": true' "$UPG_CONFIG"
 assert_contains "image-prefix preserved" '"image-prefix": "my-registry/runner"' "$UPG_CONFIG"
 assert_contains "log-file preserved" '"log-file": "/custom/data/my.log"' "$UPG_CONFIG"
+assert_contains "chat-bot-token preserved" '"chat-bot-token": "123456:TEST-TOKEN"' "$UPG_CONFIG"
+assert_contains "chat-allowlist preserved (the array the greps could not carry)" '"chat-allowlist"' "$UPG_CONFIG"
+assert_contains "chat-allowlist first id intact" '111111111' "$UPG_CONFIG"
+assert_contains "chat-allowlist second id intact" '222222222' "$UPG_CONFIG"
+assert_contains "chat-forum-group preserved" '"chat-forum-group": -1001234567890' "$UPG_CONFIG"
+assert_contains "a key this binary does not know carried verbatim" '"future-key-unknown-to-this-binary": "carried"' "$UPG_CONFIG"
 
 # Upgrade keeps the prior version and records it as `previous` for rollback.
 assert_dir_exists "prior version 0.7.0 kept" "$TEST_PREFIX_UPG/versions/0.7.0"
@@ -362,7 +390,10 @@ run_install --prefix "$TEST_PREFIX_RM" --no-link > /dev/null 2>&1
 assert_file_exists "pre-uninstall binary exists" "$TEST_PREFIX_RM/current/daedalus"
 
 # Uninstall via setup.sh directly (no download needed for uninstall)
-WORK_DIR="$TMPDIR_ROOT" bash "$SETUP_SH" --prefix "$TEST_PREFIX_RM" --uninstall > /dev/null 2>&1
+# The real daedalus's post-install prune creates $PREFIX/.cache, so the
+# uninstall now asks about project data; answer "n" — EOF on the prompt's
+# read is nonzero under setup.sh's set -e and used to abort this harness.
+WORK_DIR="$TMPDIR_ROOT" bash "$SETUP_SH" --prefix "$TEST_PREFIX_RM" --uninstall <<< "n" > /dev/null 2>&1
 
 assert_dir_not_exists "versions directory removed" "$TEST_PREFIX_RM/versions"
 assert_file_not_exists "current symlink removed" "$TEST_PREFIX_RM/current"
@@ -379,7 +410,10 @@ TEST_PREFIX_DIR="$TMPDIR_ROOT/test6-prefix"
 # Install, then uninstall
 create_mock_release "0.8.0"
 run_install --prefix "$TEST_PREFIX_DIR" --no-link > /dev/null 2>&1
-WORK_DIR="$TMPDIR_ROOT" bash "$SETUP_SH" --prefix "$TEST_PREFIX_DIR" --uninstall > /dev/null 2>&1
+# This test wants the prefix GONE, so project data goes too: "y" to the
+# prompt (the real daedalus's prune created a registry under .cache, and a
+# kept .cache is a kept prefix).
+WORK_DIR="$TMPDIR_ROOT" bash "$SETUP_SH" --prefix "$TEST_PREFIX_DIR" --uninstall <<< "y" > /dev/null 2>&1
 
 assert_dir_not_exists "prefix directory removed" "$TEST_PREFIX_DIR"
 

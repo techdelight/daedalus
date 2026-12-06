@@ -472,6 +472,20 @@ func TestConfigFromApp(t *testing.T) {
 			t.Errorf("the one error %q does not name %s — it must name all three, not fail three times", err, key)
 		}
 	}
+	// The location words, pinned like the notices (design §4.1): the refusal
+	// reaches every operator at failure time, and it must name the file the
+	// binary actually READS — the active version's, through the installer's
+	// `current` symlink — not the ambiguous "beside the daedalus install"
+	// that sent operators to a prefix-root file nothing reads.
+	if !strings.Contains(err.Error(), "<prefix>/current/config.json") {
+		t.Errorf("the refusal does not name the active version's config: %q", err)
+	}
+	if strings.Contains(err.Error(), "beside the daedalus install") {
+		t.Errorf("the refusal still carries the stale location phrase: %q", err)
+	}
+	if !strings.Contains(err.Error(), "entered once, never committed") {
+		t.Errorf("the refusal dropped the posture sentence: %q", err)
+	}
 }
 
 // --- §3.5 test 8: the notices, verbatim to the design --------------------------

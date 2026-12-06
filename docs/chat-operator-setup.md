@@ -79,11 +79,12 @@ If any key is missing, `daedalus chat` fails at startup with **one** error
 naming all three keys and where they go — fix the file once, not three
 times.
 
-One caveat on "entered once": today `setup.sh`'s upgrade regenerates this
-file carrying only five enumerated keys forward, so **an upgrade drops the
-three chat keys**. Re-enter them after upgrading until the installer merge
-fix on M3's work list lands (design §4.1). `daedalus chat` refusing with
-the three-key error right after an upgrade is this, not a lost install.
+Upgrades carry these keys forward: `setup.sh` merges every key of the
+active version's config into the new version's (`daedalus config-carry`,
+run before the version flip). One consequence worth knowing: if this file
+was hand-edited into something that is not valid JSON — a trailing comma
+is enough — the upgrade stops loudly with the old version still active;
+fix the file and rerun the installer.
 
 ## 3. Running it
 

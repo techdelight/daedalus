@@ -256,13 +256,16 @@ if [[ "$UPGRADING" == true ]]; then
     echo ""
     echo "Installing Daedalus $NEW_VERSION (current: $INSTALLED_VERSION)..."
 
-    # Preserve user settings from the active version's config.
+    # User settings are carried forward by `daedalus config-carry` below
+    # (docs/chat-phase2-design.md §4.1): the binary's real JSON parser, not
+    # a per-key grep — grep/sed cannot carry an array (chat-allowlist), and
+    # the hand-enumerated preserve-list this replaces is how an upgrade
+    # silently dropped the chat keys. One read survives as a PRESENCE
+    # PROBE: data-dir, the one key whose absence is not benign (the binary
+    # would fall back to a per-version cache, which this layout forbids).
+    # Empty means missing, exactly as it always has.
     OLD_CONFIG="$CURRENT_LINK/config.json"
     OLD_DATA_DIR="$(grep '"data-dir"' "$OLD_CONFIG" | sed 's/.*"data-dir": *"\([^"]*\)".*/\1/' || true)"
-    OLD_DEBUG="$(grep '"debug"' "$OLD_CONFIG" | sed 's/.*"debug": *\([a-z]*\).*/\1/' || true)"
-    OLD_IMAGE_PREFIX="$(grep '"image-prefix"' "$OLD_CONFIG" | sed 's/.*"image-prefix": *"\([^"]*\)".*/\1/' || true)"
-    OLD_CONTAINER_PREFIX="$(grep '"container-prefix"' "$OLD_CONFIG" | sed 's/.*"container-prefix": *"\([^"]*\)".*/\1/' || true)"
-    OLD_LOG_FILE="$(grep '"log-file"' "$OLD_CONFIG" | sed 's/.*"log-file": *"\([^"]*\)".*/\1/' || true)"
 else
     echo ""
     echo "Installing Daedalus $NEW_VERSION to $PREFIX..."
@@ -341,20 +344,49 @@ done
 # version switch. CLI flags win over the previous config; otherwise the prior
 # value is preserved on upgrade and a fresh install gets the documented defaults.
 if [[ "$UPGRADING" == true ]]; then
-    DATA_DIR="${OLD_DATA_DIR:-$PREFIX/.cache}"
-    DEBUG="${OLD_DEBUG:-false}"
-    IMAGE_PREFIX="${IMAGE_PREFIX_OVERRIDE:-${OLD_IMAGE_PREFIX:-techdelight/claude-runner}}"
-    CONTAINER_PREFIX_VAL="${CONTAINER_PREFIX:-${OLD_CONTAINER_PREFIX:-}}"
-    LOG_FILE="${OLD_LOG_FILE:-$DATA_DIR/daedalus.log}"
+    CONTAINER_PREFIX_VAL="${CONTAINER_PREFIX:-}"
+    # The minimal NEW (chat-phase2-design.md §4.1): version, plus only the
+    # keys THIS run's flags explicitly set, plus the data-dir backfill when
+    # the old config has none — delivered through the merge rather than
+    # written into merged JSON afterwards, which this script has no honest
+    # tool for. Every other key carries from the old file, verbatim.
+    {
+        echo '{'
+        echo "  \"version\": \"$NEW_VERSION\""
+        if [[ -n "${IMAGE_PREFIX_OVERRIDE:-}" ]]; then
+            echo "  ,\"image-prefix\": \"$IMAGE_PREFIX_OVERRIDE\""
+        fi
+        if [[ -n "$CONTAINER_PREFIX_VAL" ]]; then
+            echo "  ,\"container-prefix\": \"$CONTAINER_PREFIX_VAL\""
+        fi
+        if [[ -z "$OLD_DATA_DIR" ]]; then
+            echo "  ,\"data-dir\": \"$PREFIX/.cache\""
+        fi
+        echo '}'
+    } > "$VERSION_DIR/config.json"
+    # The carry runs BEFORE the `current` flip and fails the install LOUDLY
+    # on any error — an unreadable old config included — with `current`
+    # untouched and the old version still active. That is the opposite of
+    # `version prune`'s after-the-flip best-effort posture, on purpose:
+    # this step is correctness-bearing, and on its error path the minimal
+    # NEW above must never become the active config (§4.1). The payload is
+    # already in $VERSION_DIR, so the binary running the merge is the one
+    # that was just installed.
+    if ! "$VERSION_DIR/daedalus" config-carry "$OLD_CONFIG" "$VERSION_DIR/config.json"; then
+        echo "" >&2
+        echo "Error: carrying the previous config forward failed (old: $OLD_CONFIG)." >&2
+        echo "       The active version is unchanged. If that file was hand-edited" >&2
+        echo "       and is not valid JSON, fix it and rerun the installer." >&2
+        exit 1
+    fi
 else
     DATA_DIR="$PREFIX/.cache"
     DEBUG="false"
     IMAGE_PREFIX="${IMAGE_PREFIX_OVERRIDE:-techdelight/claude-runner}"
     CONTAINER_PREFIX_VAL="$CONTAINER_PREFIX"
     LOG_FILE="$DATA_DIR/daedalus.log"
-fi
 
-cat > "$VERSION_DIR/config.json" <<EOCFG
+    cat > "$VERSION_DIR/config.json" <<EOCFG
 {
   "version": "$NEW_VERSION",
   "data-dir": "$DATA_DIR",
@@ -364,6 +396,7 @@ cat > "$VERSION_DIR/config.json" <<EOCFG
   "log-file": "$LOG_FILE"
 }
 EOCFG
+fi
 
 echo "  Installed payload into $VERSION_DIR"
 echo "  Configuration: $VERSION_DIR/config.json"

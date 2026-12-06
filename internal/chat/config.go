@@ -45,11 +45,17 @@ func ConfigFromApp(app core.AppConfig) (Config, error) {
 		cfg.ForumGroup = *app.ChatForumGroup
 	}
 	if len(missing) > 0 {
+		// The location words are pinned by a test, like the notices (design
+		// §4.1): this error reaches every operator at failure time — the
+		// manual only reaches the one who has it open — so it names the file
+		// the binary actually reads. "Entered once" is true because the
+		// installer's config-carry merge ships in the same milestone.
 		return Config{}, fmt.Errorf(
 			"chat: config.json is missing %s — the chat interface needs all three keys: "+
 				"chat-bot-token (the BotFather credential), chat-allowlist (telegram user ids "+
 				"allowed to be answered), chat-forum-group (the forum supergroup's chat id). "+
-				"They live in config.json beside the daedalus install, same posture as auth-token: "+
+				"They live in the ACTIVE version's config.json — <prefix>/current/config.json, "+
+				"beside the daedalus binary's real path — same posture as auth-token: "+
 				"entered once, never committed",
 			strings.Join(missing, ", "))
 	}

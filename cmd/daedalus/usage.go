@@ -71,6 +71,7 @@ func printUsage() {
 	fmt.Println("  docs scaffold [--force] [dir] Write conformant project-doc skeletons into dir")
 	fmt.Println("  completion <shell>            Print shell completion script (bash, zsh, fish)")
 	fmt.Println("  version list|use|rollback     Manage side-by-side installed versions (prune to clean up)")
+	fmt.Println("  config-carry <old> <new>      Installer plumbing: carry user config keys across an upgrade")
 	fmt.Println("  task create|list|status|dispatch|verify|review|approve|reject|integrate")
 	fmt.Println("       |approvals|proposals|depends|steer|board|target|retry|reverify|checks")
 	fmt.Println("       |budget|replan|refine|events|cancel")

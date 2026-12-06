@@ -193,6 +193,18 @@ func ParseArgs(args []string) (*core.Config, error) {
 		return cfg, nil
 	}
 
+	// config-carry is installer plumbing (chat-phase2-design.md §4.1): it
+	// runs mid-install via $VERSION_DIR/daedalus, whose directory is a
+	// half-built version dir and whose config.json is the pre-merge
+	// skeleton — so it takes the --help posture above: LogFile stays empty
+	// (logging.Init self-disables, no MkdirAll into a per-version cache),
+	// no data-dir resolution, no config load. Purely argv-driven.
+	if len(positional) > 0 && positional[0] == "config-carry" {
+		cfg.Subcommand = "config-carry"
+		cfg.ConfigCarryArgs = positional[1:]
+		return cfg, nil
+	}
+
 	// Resolve data directory: env var > config file > default
 	if cfg.DataDir == "" {
 		cfg.DataDir = os.Getenv("DAEDALUS_DATA_DIR")

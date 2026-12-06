@@ -125,6 +125,10 @@ func run(args []string) error {
 		// printing usage only
 	case cfg.Subcommand == "help", cfg.Subcommand == "completion":
 		// no registry work
+	case cfg.Subcommand == "config-carry":
+		// installer plumbing (chat-phase2-design.md §4.1): reads two files,
+		// writes one, touches nothing else — no registry, and no log file
+		// either, which ParseArgs's --help posture already guaranteed.
 	default:
 		ensureGuildMaster(cfg)
 	}
@@ -192,6 +196,11 @@ func run(args []string) error {
 	case "task":
 		logging.Info("subcommand: task")
 		return manageTasks(cfg)
+	case "config-carry":
+		// No logging.Info here on purpose: the --help posture left LogFile
+		// empty, and a plumbing command's only outputs are its exit code
+		// and the file it writes.
+		return runConfigCarry(cfg.ConfigCarryArgs)
 	case "chat":
 		logging.Info("subcommand: chat")
 		return manageChat(cfg)
