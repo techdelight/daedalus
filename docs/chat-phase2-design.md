@@ -540,12 +540,14 @@ pieces in `internal/chat`, each one seam wide, plus the command wiring.
   notify rows render and route — `g.Project != ""` into the owning
   project's topic via `Topics.Send`, a row with no project (queue-scoped)
   to General (R5.1).
-- **The digest** — at startup, ONE General message: notify-row counts
-  per project for the backlog between the cursor and the log's head
-  (R1.2: no silent loss, no flood), plus the tasks awaiting a decision
-  RIGHT NOW, named from one `PendingApprovals()` read (§4.2). Backlog
-  events are counted, never individually delivered, and create no
-  topics.
+- **The digest** — at startup, when the backlog is non-empty, ONE
+  General message: notify-row counts per project for the backlog
+  between the cursor and the log's head (R1.2: no silent loss, no
+  flood), plus the tasks awaiting a decision RIGHT NOW, named from one
+  `PendingApprovals()` read (§4.2). Backlog events are counted, never
+  individually delivered, and create no topics. On a gap boot — where
+  the backlog is empty by construction — the still-waiting line is
+  `Start`'s to send, with the announcements, not the digest's (§4.2).
 - **The drainer** — the Phase 2 slice of R4.1/R4.4: a `GetUpdates` long
   poll that ACKNOWLEDGES every update and answers none. A non-allowlisted
   sender earns one log line naming the allowlist (the drill's step 11
@@ -556,6 +558,15 @@ pieces in `internal/chat`, each one seam wide, plus the command wiring.
 The tailer gains one field: `Deliver func(g control.GlobalEvent)` — nil
 means `printRow` (dry-run unchanged); set, it replaces the print and
 nothing else. Loop, cursor posture, pageSize, Info: untouched.
+
+One piece outside `internal/chat`: **`setup.sh`'s upgrade merge carries
+every user-set `config.json` key forward**, derived from the old file
+rather than the five-key enumeration it has today — the repo's own
+recurring defect (a hand-written list that code moved past), and the
+fix the operator manual's "entered once" depends on: today an upgrade
+silently drops the three chat keys (and `auth-token`, which only
+escapes notice by self-regenerating). Asserted in `test-install.sh`:
+an upgrade over a config carrying the chat keys preserves them.
 
 ### 4.2 Decisions
 
@@ -615,26 +626,46 @@ nothing else. Loop, cursor posture, pageSize, Info: untouched.
   restating open decisions matters most). The line fires exactly when
   this start cannot PROVE the operator saw everything: a non-empty
   backlog, or a cursor BORN this start (cold start, cursor loss — an
-  unknown gap either way). The born-cursor fact is the WIRING's to
-  capture — a `cursorWasBorn` flag read between the stat and `Start`,
-  handed to the digest as a parameter — never the digest's to determine:
-  `Start` births the cursor in exactly the two gap states, so a check
-  made after it sees proven continuity on every boot and the rule is
-  silently inert; the naive implementation is the broken one, and also
-  the shorter one. (Checking the cursor's presence is a read, not a
-  write, so `Start` still classifies an unchanged registry×cursor pair —
-  §3.2's snapshot is undisturbed.) An ordinary restart — cursor present,
-  empty backlog — is proven continuity and stays silent however many
-  decisions are open, which keeps the anti-noise promise below: a
-  week-old pending
-  approval was announced when it happened and does not repeat on every
-  restart; catch-up is what the line is for. When the line cannot fire,
-  the read is not performed at all. Counts appear only when events were
-  missed; the message sends when at least one line exists. A failed
-  `PendingApprovals` read DEGRADES, never refuses: the counts still
-  deliver, with §4.3's placeholder on the still-waiting line — the
-  renderer's posture (a daemon hiccup must not eat the digest), not the
-  digest-send's fatal one, whose reason is Telegram being down, without
+  unknown gap either way). The two triggers DELIVER the line by
+  different mechanisms, because they fail differently, and each must
+  inherit the at-least-once protection that already covers its own
+  path. On a gap boot the backlog is empty by construction, so the line
+  is the whole catch-up: START sends it, inside the announce-before-
+  birth window — after the row's own announcement, before any birth —
+  through a second wiring seam beside `LatestSeq` (the same idiom: a
+  pending-approvals read handed in by the wiring; a nil seam sends no
+  line, which is why §3.5's shipped tests and `--dry-run` are
+  untouched). A failed send there fails startup with the files UNBORN,
+  so the next start classifies the same gap and re-fires — §3.2's
+  existing mechanism, now protecting this line too. Round four's handed
+  flag dissolves into this: the born-cursor fact no longer crosses any
+  seam, because the component that CLASSIFIES the gap is the component
+  that speaks on it — round four was right that the digest cannot
+  determine the fact after `Start`, and the stronger conclusion is that
+  it never needs to. On an ordinary restart with a backlog, the line
+  rides the digest beside the counts — one `PendingApprovals()` call at
+  digest time — and a failed digest is fatal with the cursor UNMOVED,
+  so the next start re-digests (the bullet above). The split is not
+  symmetry for its own sake: had `Start` birthed the cursor and THEN a
+  gap-boot digest failed, the next start would read continuity the
+  failed boot manufactured, and the line would be gone for good — the
+  at-least-once claim would be true of the backlog trigger alone, and
+  no ordering of a post-`Start` digest can repair it, because `Start`
+  consumes the gap evidence before the digest runs. An ordinary restart
+  — cursor present, empty backlog — is proven continuity and stays
+  silent however many decisions are open, which keeps the anti-noise
+  promise below: a week-old pending approval was announced when it
+  happened and does not repeat on every restart; catch-up is what the
+  line is for. When the line cannot fire, the read is not performed at
+  all: `Start` reads only in its two gap rows, the digest reads only
+  when the backlog is non-empty, and an ordinary restart with an empty
+  backlog performs ZERO reads. Counts appear only when events were
+  missed, and the DIGEST exists only then — gap-boot catch-up is
+  `Start`'s speech, not a digest. A failed `PendingApprovals` read
+  DEGRADES, never refuses, at both sites: the message still delivers,
+  with §4.3's placeholder on the still-waiting line — the renderer's
+  posture (a daemon hiccup must not eat the catch-up), not the
+  send-failure's fatal one, whose reason is Telegram being down, without
   which this process has no job at all. Scope clause: the operation is
   approval-specific; today
   that equals the waiting set, because `input_required` has no emitter
@@ -644,7 +675,8 @@ nothing else. Loop, cursor posture, pageSize, Info: untouched.
   fresh cursor is born at the latest seq (D4), so a first start has no
   backlog by construction — but a BORN cursor is an unknown gap, so
   cold-start and cursor-loss boots may still carry the still-waiting
-  line (above). The silence promise is for the ordinary restart, where
+  line, from `Start`, with the announcements (above). The silence
+  promise is for the ordinary restart, where
   the cursor's presence and the empty backlog prove nothing was missed —
   no "caught up: 0" noise on every boot.
 - **The drainer acknowledges everything, always.** The offset advances
@@ -746,36 +778,42 @@ HTTP server only in the drill script.
 3. Routing: a project row lands in that project's topic (created on first
    use, M2's seam doing the work); a no-project row lands in General;
    an ignore-verdict row delivers nothing and performs no lookup.
-4. The digest: a backlog spanning two projects and a queue row collapses
-   to ONE General message matching §4.3 with per-project counts in
-   first-seen order; no per-event sends, no topics created; the cursor
-   lands at the backlog's end. The still-waiting line is the READ's
-   answer, not the scan's: a pending task with NO backlog rows (pending
-   from before the cursor — the derivation's blind spot) IS named; a
-   task that settled inside the backlog (`approval_required` then
-   `verified`, absent from the read) is NOT. The continuity rule from
-   both sides: a GAP boot (no cursor before Start — cold start or cursor
-   loss) with an empty backlog and open approvals → the still-waiting
-   line alone; an ORDINARY restart (cursor present, empty backlog) with
-   the same open approvals → no message and the read is NEVER CALLED
-   (the anti-noise promise, pinned as zero calls); everything empty →
-   nothing. A failed read degrades: the counts still deliver with §4.3's
-   placeholder line and startup proceeds.
+4. The digest (the backlog trigger): a backlog spanning two projects and
+   a queue row collapses to ONE General message matching §4.3 with
+   per-project counts in first-seen order; no per-event sends, no topics
+   created; the cursor lands at the backlog's end. The still-waiting
+   line is the READ's answer, not the scan's: a pending task with NO
+   backlog rows (pending from before the cursor — the derivation's
+   blind spot) IS named; a task that settled inside the backlog
+   (`approval_required` then `verified`, absent from the read) is NOT.
+   The anti-noise side: an ORDINARY restart (cursor present, empty
+   backlog) with open approvals → no message and the read is NEVER
+   CALLED (pinned as zero calls); everything empty → nothing. A failed
+   read degrades: the counts still deliver with §4.3's placeholder line
+   and startup proceeds. (The gap-boot trigger is `Start`'s and lives in
+   test 6.)
 5. Digest ordering from the failure side: a failing digest send fails
    startup with the cursor UNMOVED — the next start re-digests; nothing
-   was lost, merely repeated (at-least-once, stated).
-6. The live sequence (§3.5 test 5b, extended to the full wiring), run
-   WITH an approval already pending: fresh directory → Start announces
-   cold-start once, then the still-waiting line NAMES that task — a
-   fresh directory is a gap boot, and this is the only test that drives
-   the full wiring, so it is the one test positioned to catch a flag
-   determined after `Start` instead of handed to the digest (the inert
-   rule renders no line exactly here); the tailer finds the cursor and
-   performs no cold start of its own; a notify event then lands in its
-   project's topic. A second fixture with NOTHING pending pins the
-   silent case: cold-start announcement alone, no digest — "no digest"
-   asserted against the condition that produces it (an empty read), not
-   against the fresh directory, which no longer implies it.
+   was lost, merely repeated (at-least-once for the backlog trigger,
+   stated; the gap trigger's at-least-once is test 6's failure
+   fixture).
+6. The live sequence (§3.5 test 5b, extended to the full wiring), in
+   three fixtures. WITH an approval pending: fresh directory → Start
+   announces cold-start once, then the still-waiting line NAMES that
+   task, both BEFORE any file is born (order asserted — this is the only
+   full-wiring test, so it is the one positioned to catch a line
+   delivered outside the announce window); no digest; the tailer finds
+   the cursor and performs no cold start of its own; a notify event then
+   lands in its project's topic. THE FAILURE FIXTURE, this round's red
+   test: same pending approval, the still-waiting send FAILS → startup
+   fails with NOTHING born (the directory still empty — the cursor in
+   particular), and the restart re-fires both the announcement and the
+   line — the gap trigger's at-least-once, which a post-`Start` digest
+   cannot provide because `Start` would have consumed the gap evidence.
+   A third fixture with NOTHING pending pins the silent case:
+   cold-start announcement alone, no line, no digest — silence asserted
+   against the empty read that produces it, not against the fresh
+   directory, which no longer implies it.
 7. Send failure is the documented gap: a failing `Send` on one row writes
    one Info line, the cursor still advances, the next row delivers — the
    test that keeps §3.4 step 4 a decision instead of an accident.

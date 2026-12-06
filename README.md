@@ -579,7 +579,7 @@ daedalus --resume <session-id> my-app
 
 A default `config.json` is installed next to the binary. The installer automatically sets `data-dir` to `<install-dir>/.cache`. Edit the file to customize settings that would otherwise require CLI flags or environment variables.
 
-**Location:** `<install-dir>/config.json` (default: `~/.local/share/daedalus/config.json`)
+**Location:** `<prefix>/current/config.json` (default: `~/.local/share/daedalus/current/config.json` — `current` is the installer's symlink to the active version; a `config.json` at the prefix root is not read)
 
 **Precedence:** CLI flags > environment variables > `config.json` > built-in defaults
 
