@@ -615,10 +615,18 @@ nothing else. Loop, cursor posture, pageSize, Info: untouched.
   restating open decisions matters most). The line fires exactly when
   this start cannot PROVE the operator saw everything: a non-empty
   backlog, or a cursor BORN this start (cold start, cursor loss — an
-  unknown gap either way; the wiring knows, by looking for the cursor
-  before `Start` runs). An ordinary restart — cursor present, empty
-  backlog — is proven continuity and stays silent however many decisions
-  are open, which keeps the anti-noise promise below: a week-old pending
+  unknown gap either way). The born-cursor fact is the WIRING's to
+  capture — a `cursorWasBorn` flag read between the stat and `Start`,
+  handed to the digest as a parameter — never the digest's to determine:
+  `Start` births the cursor in exactly the two gap states, so a check
+  made after it sees proven continuity on every boot and the rule is
+  silently inert; the naive implementation is the broken one, and also
+  the shorter one. (Checking the cursor's presence is a read, not a
+  write, so `Start` still classifies an unchanged registry×cursor pair —
+  §3.2's snapshot is undisturbed.) An ordinary restart — cursor present,
+  empty backlog — is proven continuity and stays silent however many
+  decisions are open, which keeps the anti-noise promise below: a
+  week-old pending
   approval was announced when it happened and does not repeat on every
   restart; catch-up is what the line is for. When the line cannot fire,
   the read is not performed at all. Counts appear only when events were
@@ -756,11 +764,18 @@ HTTP server only in the drill script.
 5. Digest ordering from the failure side: a failing digest send fails
    startup with the cursor UNMOVED — the next start re-digests; nothing
    was lost, merely repeated (at-least-once, stated).
-6. The live sequence (§3.5 test 5b, extended to the full wiring): fresh
-   directory → Start announces cold-start once, no digest (fresh cursor =
-   no backlog by construction), tailer finds the cursor and performs no
-   cold start of its own; a notify event then lands in its project's
-   topic.
+6. The live sequence (§3.5 test 5b, extended to the full wiring), run
+   WITH an approval already pending: fresh directory → Start announces
+   cold-start once, then the still-waiting line NAMES that task — a
+   fresh directory is a gap boot, and this is the only test that drives
+   the full wiring, so it is the one test positioned to catch a flag
+   determined after `Start` instead of handed to the digest (the inert
+   rule renders no line exactly here); the tailer finds the cursor and
+   performs no cold start of its own; a notify event then lands in its
+   project's topic. A second fixture with NOTHING pending pins the
+   silent case: cold-start announcement alone, no digest — "no digest"
+   asserted against the condition that produces it (an empty read), not
+   against the fresh directory, which no longer implies it.
 7. Send failure is the documented gap: a failing `Send` on one row writes
    one Info line, the cursor still advances, the next row delivers — the
    test that keeps §3.4 step 4 a decision instead of an accident.
