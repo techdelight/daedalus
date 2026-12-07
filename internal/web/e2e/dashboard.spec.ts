@@ -29,15 +29,18 @@ test.describe('Dashboard', () => {
     await expect(alphaRow.locator('.btn-rename')).toHaveCount(0);
   });
 
-  test('stopped project shows Start and Rename buttons', async ({ page }) => {
+  test('stopped project shows Open and Rename buttons', async ({ page }) => {
     await page.goto('/');
     await waitForProjects(page);
 
-    // beta is the second project and is stopped
+    // beta is the second project and is stopped. The classic launch path —
+    // the Start button and POST /start — was retired in 9bb4e4b (Sprint 43:
+    // the runner flip); a stopped project is OPENED, which boots it through
+    // the attach flow, and the only other act on the row is Rename.
     const betaRow = page.locator('#project-tbody tr').nth(1);
-    await expect(betaRow.locator('.btn-start')).toBeVisible();
+    await expect(betaRow.locator('.btn-attach')).toHaveText('Open');
     await expect(betaRow.locator('.btn-rename')).toBeVisible();
-    await expect(betaRow.locator('.btn-attach')).toHaveCount(0);
+    await expect(betaRow.locator('.btn-start')).toHaveCount(0);
     await expect(betaRow.locator('.btn-stop')).toHaveCount(0);
   });
 
@@ -56,51 +59,12 @@ test.describe('Dashboard', () => {
     await expect(heading).toContainText('Daedalus [');
   });
 
-  test('start action shows status message and refreshes list', async ({ page }) => {
-    const projects = mockProjects();
-    await interceptProjects(page, projects);
-    await page.goto('/');
-    await waitForProjects(page);
-
-    // Intercept the start call
-    await page.route('**/api/projects/beta/start', route => {
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ status: 'started', project: 'beta' }),
-      });
-    });
-
-    // After start succeeds, fetchProjects is called — return beta as running
-    const updated = projects.map(p =>
-      p.name === 'beta' ? { ...p, running: true } : p
-    );
-    await page.unroute('**/api/projects');
-    await interceptProjects(page, updated);
-
-    await page.locator('#project-tbody tr').nth(1).locator('.btn-start').click();
-
-    await expect(page.locator('#status-msg')).toContainText('Started beta');
-  });
-
-  test('start error displays error message', async ({ page }) => {
-    const projects = mockProjects();
-    await interceptProjects(page, projects);
-    await page.goto('/');
-    await waitForProjects(page);
-
-    await page.route('**/api/projects/beta/start', route => {
-      route.fulfill({
-        status: 412,
-        contentType: 'text/plain',
-        body: 'image not found — run daedalus --build beta first',
-      });
-    });
-
-    await page.locator('#project-tbody tr').nth(1).locator('.btn-start').click();
-
-    await expect(page.locator('#status-msg')).toContainText('Error');
-  });
+  // The two start-flow tests that lived here (status message on start,
+  // error message on a refused start) died with the feature they asserted:
+  // 9bb4e4b removed the Start button, startProject() and POST /start — the
+  // launch is the attach flow now, covered by terminal.spec.ts. They were
+  // the suite's only reds for nine months, invisible because CI's old
+  // master-only trigger never ran this job on a working branch.
 
   test('stop action shows status message', async ({ page }) => {
     const projects = mockProjects();

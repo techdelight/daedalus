@@ -156,7 +156,11 @@ func startBranchServer(t *testing.T, projectDir string, interval time.Duration) 
 
 func readBranchMsg(t *testing.T, c *websocket.Conn) branchMsg {
 	t.Helper()
-	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	// A hang-guard, not a latency pin: the pollers in these tests run at
+	// 20ms, but a loaded shared CI runner missed 3s once (run 4 of the
+	// stack's CI, a cold queue and a busy box) — the deadline exists only
+	// so a dead socket fails instead of hanging the suite.
+	c.SetReadDeadline(time.Now().Add(15 * time.Second))
 	_, data, err := c.ReadMessage()
 	if err != nil {
 		t.Fatalf("read: %v", err)
