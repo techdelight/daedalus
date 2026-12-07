@@ -13,7 +13,7 @@ permissions:
 jobs:
   test:
     name: Pre-release Tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # pinned, never latest — 26.04 broke CI with zero changes on our side
 
     steps:
       - name: Checkout code
@@ -22,7 +22,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version-file: go.mod  # derived, not restated
 
       - name: Run tests
         run: go test -v -race ./...
@@ -30,7 +30,7 @@ jobs:
   release:
     name: Build & Release
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # pinned, never latest — 26.04 broke CI with zero changes on our side
 
     strategy:
       matrix:
@@ -51,7 +51,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version-file: go.mod  # derived, not restated
 
       - name: Build binaries
         env:
@@ -86,7 +86,7 @@ jobs:
   publish:
     name: Create GitHub Release
     needs: release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # pinned, never latest — 26.04 broke CI with zero changes on our side
 
     steps:
       - name: Checkout code
