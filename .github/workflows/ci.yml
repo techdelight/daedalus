@@ -2,11 +2,15 @@
 
 name: CI
 
+# Every pull request runs CI, whatever its base: this repo works in
+# stacked PRs (development <- phase2/m1 <- m2 <- m3), and the old
+# master-only filter meant NO workflow ever ran on them — §4.5's "the
+# scripted half is green in CI" was unsatisfiable by the very PR it
+# gates on, and three milestones of tests ran on laptops alone.
 on:
   push:
-    branches: [master]
+    branches: [master, development]
   pull_request:
-    branches: [master]
 
 permissions:
   contents: read
