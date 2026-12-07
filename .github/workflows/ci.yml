@@ -23,7 +23,10 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          # Derived from go.mod, not restated: a pinned "1.24" against a
+          # go 1.25 module only built because GOTOOLCHAIN=auto downloaded
+          # the real toolchain behind the pin's back.
+          go-version-file: go.mod
 
       - name: Run go vet
         run: go vet ./...
@@ -45,7 +48,10 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          # Derived from go.mod, not restated: a pinned "1.24" against a
+          # go 1.25 module only built because GOTOOLCHAIN=auto downloaded
+          # the real toolchain behind the pin's back.
+          go-version-file: go.mod
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -78,7 +84,10 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          # Derived from go.mod, not restated: a pinned "1.24" against a
+          # go 1.25 module only built because GOTOOLCHAIN=auto downloaded
+          # the real toolchain behind the pin's back.
+          go-version-file: go.mod
 
       # chat-phase2-design.md §4.5: M3's PR is complete when the scripted
       # half is green IN CI — green on a laptop decays silently. The Phase 1
