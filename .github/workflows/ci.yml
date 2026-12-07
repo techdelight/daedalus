@@ -18,7 +18,10 @@ permissions:
 jobs:
   test:
     name: Vet, Test & Build
-    runs-on: ubuntu-latest
+    # Runners are PINNED, never 'latest': ubuntu-latest moved to 26.04
+    # under this repo and broke a job with zero changes on our side.
+    # Same rule at every runs-on below.
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout code
@@ -80,11 +83,20 @@ jobs:
         working-directory: internal/web
         run: npm ci && npx playwright install --with-deps chromium
 
+      # The 30m here is a stuck-process backstop, nothing more: the real
+      # budget is per TEST (30s, playwright.config.ts), which kills one
+      # broken test and lets the suite continue. 120s for the whole
+      # 56-test suite — set the day the suite was born (099b27e) and
+      # never revisited — fired mid-run, killed the reporter, and left
+      # no artifact and no failure names.
       - name: Run Playwright tests
-        run: RUN_PLAYWRIGHT=1 go test -v -run TestPlaywright -timeout 120s ./internal/web/
+        run: RUN_PLAYWRIGHT=1 go test -v -run TestPlaywright -timeout 30m ./internal/web/
 
       - name: Upload Playwright report
-        if: failure()
+        # always(), not failure(): the report carries traces for flaky
+        # retries too, and a diagnosis must never depend on the job having
+        # died in the right way.
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: playwright-report
@@ -93,7 +105,7 @@ jobs:
 
   chat-drill:
     name: Chat Drills (scripted half)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout code
@@ -123,7 +135,7 @@ jobs:
 
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-24.04, macos-latest]
 
     steps:
       - name: Checkout code
