@@ -43,7 +43,11 @@ jobs:
 
   e2e-test:
     name: Playwright E2E Tests
-    runs-on: ubuntu-latest
+    # Pinned, not latest: ubuntu-latest moved to 26.04 and Playwright
+    # 1.58.2 cannot install browsers there ("does not support chromium on
+    # ubuntu26.04-x64") — seen on this job's first-ever run. Unpin when
+    # the Playwright dependency moves past 26.04 support.
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout code

@@ -213,6 +213,14 @@ func writeCommands(b *strings.Builder) {
 		"Manage side-by-side installed versions. Installs live under \\fIversions/<version>/\\fR with a \\fIcurrent\\fR symlink, so switching takes effect immediately and never re-downloads. \\fBprune\\fR never removes the active version.")
 
 	writeCommand(b,
+		"\\fBconfig-carry\\fR <\\fIold\\-config\\fR> <\\fInew\\-config\\fR>",
+		"Installer plumbing, run by \\fBsetup.sh\\fR during an upgrade: carry every user-set \\fIconfig.json\\fR key from the old version's file into the new one. Keys present in the new file win; everything else \\(em arrays and unknown keys included \\(em is carried verbatim. Reads two files, writes one, and touches nothing else: no registry, no log file.")
+
+	writeCommand(b,
+		"\\fBchat\\fR [\\fB\\-\\-dry\\-run\\fR] [\\fB\\-\\-cursor\\fR \\fIpath\\fR] [\\fB\\-\\-poll\\fR \\fIduration\\fR]",
+		"The phone interface's notifier (Telegram). Bare \\fBchat\\fR is live mode: it delivers control-plane notifications into a forum supergroup, one topic per project, and needs \\fIchat\\-bot\\-token\\fR, \\fIchat\\-allowlist\\fR and \\fIchat\\-forum\\-group\\fR in \\fIconfig.json\\fR (see \\fIdocs/chat\\-operator\\-setup.md\\fR). \\fB\\-\\-dry\\-run\\fR prints one line per event to stdout instead and needs none of the three keys.")
+
+	writeCommand(b,
 		"\\fBprogrammes\\fR [\\fBlist\\fR | \\fBshow\\fR \\fIname\\fR | \\fBstatus\\fR \\fIname\\fR [\\fB\\-\\-suggest\\-deps\\fR] | \\fBcreate\\fR \\fIname\\fR \\fIdescription\\fR | \\fBadd\\-project\\fR \\fIprogramme\\fR \\fIproject\\fR | \\fBadd\\-dep\\fR \\fIprogramme\\fR \\fIupstream\\fR \\fIdownstream\\fR | \\fBremove\\fR \\fIname\\fR]",
 		"Manage programmes \\(em the shared intent several projects serve. \\fBstatus\\fR rolls up the tasks serving a programme, what it is waiting on outside itself, and where its declared project order and the task graph that actually gates disagree. \\fBadd\\-dep\\fR declares an order; it gates nothing (see \\fBtask depends\\fR). Requires the control plane, which is started on demand.")
 
